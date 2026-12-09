@@ -118,6 +118,11 @@ garrisons. Both metrics use the Gold portion of each unit's price in
 `unit_stats.json`; extra resources such as gems are excluded. Existing
 processed games can show these metrics from their stored army snapshots.
 
+Each newly processed save records a hero's artifact-free Attack, Defense,
+Power, and Knowledge under `permanent_primary_skills` in the processed game
+JSON. These values retain permanent gains from levels and map objects.
+The next processing run rebuilds older snapshots to include this field.
+
 To decompress single save for manual analysys:
 
 ```bash
@@ -242,6 +247,13 @@ Arguments:
 
 Despite its name, `--output` is an input file: it is the unmodified base save.
 Only `--out` is written.
+The transfer log also prints the source hero's `permanent_primary_skills`
+(Attack, Defense, Spell Power, Knowledge) without equipped artifact bonuses.
+The same line appears in the transfer GUI log.
+For save names in `DWM.GM1` through `DWM.GM8` format, the log also shows the
+source and target turns. `D` is day (1–7), `W` is week (1–4), and `M` is month
+(1–9); for example, `322.GM4` is turn 38. Other filenames show an unknown
+turn, and the transfer still proceeds.
 
 ### Import multiple heroes
 
@@ -306,12 +318,24 @@ Start the graphical front end from the repository root:
 venv_heroes/bin/python swap_hero_gui.py
 ```
 
-Choose the source save containing the developed hero, type the hero name, and
-select the new owner and an empty surface tile. The included `arena.GM4` is the
-default base save. The result is always written to a separate file. To add more
-than one hero, continue in the same window: after a successful transfer, the
-result becomes the next arena/base save, the X coordinate advances by one, and
-the GUI proposes a new numbered result filename.
+Add up to four heroes with **Add another hero**. For each hero, choose a source
+save, enter the hero name, optional nonnegative whole-number daily income, and
+new owner. Choose the first empty surface tile; subsequent heroes are placed
+one tile to its right. **Transfer heroes** processes the rows in order and
+writes the final save only if every transfer succeeds. The included `arena.GM4`
+is the default base save. After success, the result becomes the next base save.
+
+**Balance heroes** starts unchecked. It uses `DWM.GM1`–`DWM.GM8` source
+filenames to find the latest turn. Enter Daily income for each hero whose save
+is earlier; heroes at the latest turn transfer unchanged. For an earlier hero,
+the tool values the current army in Gold using the same creature prices as the
+dashboard, then multiplies every stack by
+`(1 + daily_income / army_gold_value) ** extra_turns`. Creature counts are
+rounded to whole numbers, with halves rounded upward. Each primary stat gains
+`ceil(artifact_free_stat / source_turn * extra_turns)`; equipped artifact
+bonuses are preserved. The log shows the army value, rate, multiplier, stack
+counts, and per-stat growth and bonuses. Balancing requires an army with a
+nonzero Gold value if Daily income is positive.
 
 ## Current state
 
