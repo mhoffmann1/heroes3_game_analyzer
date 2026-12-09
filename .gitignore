@@ -12,6 +12,7 @@ venv_heroes
 .venv-windows/
 build/
 dist/
+reports/
 
 # Files
 *.py[cod]
