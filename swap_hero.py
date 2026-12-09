@@ -31,10 +31,15 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import json
+import math
 import os
+import re
 import sys
 from dataclasses import dataclass
 from typing import Optional, Tuple, List
+
+from army_cost import calculate_army_cost_gold, unit_gold_costs
 
 
 # --- Ensure we can import h3tools when running standalone.
@@ -53,6 +58,15 @@ OWNER_NAME_TO_BYTE = {
     "pink": 7,
     "none": 255,
 }
+
+
+def turn_from_save_filename(path: str) -> Optional[int]:
+    """Read day/week/month from a Heroes III filename such as 322.GM4."""
+    match = re.fullmatch(r"([1-7])([1-4])([1-9])\.GM[1-8]", os.path.basename(path), re.IGNORECASE)
+    if match is None:
+        return None
+    day, week, month = map(int, match.groups())
+    return (month - 1) * 28 + (week - 1) * 7 + day
 
 
 @dataclass
@@ -116,6 +130,94 @@ def _get_hero_full_span(save, hero_name: str) -> HeroSpan:
     full_start = max(0, start - 63)
     full_end = end
     return HeroSpan(name=target.name, start=full_start, end=full_end)
+
+
+def _get_permanent_primary_skills(save, hero_name: str) -> dict[str, int]:
+    """Return artifact-free stats for a hero parsed from the source save."""
+    hero = next(
+        (hero for hero in save.heroes if hero.name.strip().lower() == hero_name.strip().lower()),
+        None,
+    )
+    if hero is None:
+        raise ValueError(f"Hero '{hero_name}' not found in the source save.")
+    return {
+        "attack": hero.basestats["attack"],
+        "defense": hero.basestats["defense"],
+        "spell_power": hero.basestats["power"],
+        "knowledge": hero.basestats["knowledge"],
+    }
+
+
+def _balance_hero(hero, daily_income: int, extra_turns: int, source_turn: int):
+    """Calculate army and primary-stat gains without changing the parsed hero."""
+    if daily_income < 0 or extra_turns < 0 or source_turn < 1:
+        raise ValueError("Daily income, extra turns, and source turn must be nonnegative.")
+    army = [
+        {"name": stack["name"], "count": stack["count"]}
+        for stack in hero.army if stack and stack.get("name")
+    ]
+    army_value = calculate_army_cost_gold(army, unit_gold_costs())
+    if army_value is None:
+        raise ValueError(f"Cannot price every creature in {hero.name}'s army from unit_stats.json.")
+    if army_value == 0 and daily_income:
+        raise ValueError(f"Cannot balance {hero.name}: army Gold value is zero.")
+
+    daily_bonus_rate = daily_income / army_value if army_value else 0.0
+    try:
+        multiplier = (1 + daily_bonus_rate) ** extra_turns
+    except OverflowError as exc:
+        raise ValueError(f"Army multiplier for {hero.name} is too large.") from exc
+    if not math.isfinite(multiplier):
+        raise ValueError(f"Army multiplier for {hero.name} is too large.")
+
+    army_changes = []
+    for slot, stack in enumerate(hero.army):
+        if not stack or not stack.get("name"):
+            continue
+        original = stack["count"]
+        boosted = original * multiplier
+        if not math.isfinite(boosted):
+            raise ValueError(f"Balanced {stack['name']} count exceeds the save format limit.")
+        adjusted = original if multiplier == 1 else int(boosted + 0.5)
+        if adjusted > 2**32 - 1:
+            raise ValueError(f"Balanced {stack['name']} count exceeds the save format limit.")
+        army_changes.append((slot, stack["name"], original, adjusted))
+
+    stat_changes = {}
+    for stat in ("attack", "defense", "power", "knowledge"):
+        base = hero.basestats[stat]
+        if base < 0:
+            raise ValueError(f"Cannot balance {hero.name}: artifact-free {stat} is negative.")
+        daily_growth = base / source_turn
+        raw_bonus = daily_growth * extra_turns
+        rounded_bonus = math.ceil(raw_bonus)
+        new_value = hero.stats[stat] + rounded_bonus
+        if new_value > 127:
+            raise ValueError(f"Balanced {stat} for {hero.name} exceeds the save format limit (127).")
+        stat_changes[stat] = (base, hero.stats[stat], daily_growth, raw_bonus, rounded_bonus, new_value)
+
+    return army_value, daily_bonus_rate, multiplier, army_changes, stat_changes
+
+
+def _apply_balanced_hero(raw: bytearray, hero, army_changes, stat_changes) -> None:
+    """Patch only this hero's creature counts and saved primary stats."""
+    import h3tools
+    from h3tools import metadata
+
+    positions = h3tools.version.adapt(
+        "hero_byte_positions", metadata.HERO_BYTE_POSITIONS, version=hero.version
+    )
+    start, end = hero.span
+    for slot, name, original, adjusted in army_changes:
+        offset = start + positions["army_counts"] + slot * 4
+        if offset + 4 > end or int.from_bytes(raw[offset:offset + 4], "little") != original:
+            raise ValueError(f"Army count position changed for {hero.name}'s {name}.")
+        raw[offset:offset + 4] = adjusted.to_bytes(4, "little")
+    for stat, (_, original, _, _, _, adjusted) in stat_changes.items():
+        offset = start + positions[stat]
+        if offset >= end or raw[offset] != original:
+            raise ValueError(f"Primary stat position changed for {hero.name}'s {stat}.")
+        raw[offset] = adjusted
 
 
 def _parse_owner(owner: str) -> int:
@@ -450,7 +552,14 @@ def swap_hero(
     set_y: Optional[int] = None,
     set_z: Optional[int] = None,
     h3tools_path: Optional[str] = None,
+    daily_income: Optional[int] = None,
+    extra_turns: Optional[int] = None,
 ) -> None:
+    source_turn = turn_from_save_filename(input_path)
+    if (daily_income is None) != (extra_turns is None):
+        raise ValueError("Balance requires both daily income and extra turns.")
+    if daily_income is not None and source_turn is None:
+        raise ValueError("Balance requires a DWM.GM1–GM8 source save filename.")
     in_save = _load_savefile_with_h3tools(input_path, h3tools_path=h3tools_path)
     out_save = _load_savefile_with_h3tools(output_path, h3tools_path=h3tools_path)
 
@@ -459,6 +568,7 @@ def swap_hero(
 
     in_span = _get_hero_full_span(in_save, hero_name)
     out_span = _get_hero_full_span(out_save, hero_name)
+    permanent_primary_skills = _get_permanent_primary_skills(in_save, hero_name)
 
     source_hero_object_id = _find_source_hero_object_id(in_save, in_span)
 
@@ -467,6 +577,28 @@ def swap_hero(
             f"Hero record length mismatch for '{in_span.name}'. "
             f"input_len={in_span.length}, output_len={out_span.length}. "
             "This typically indicates different game/mod versions or a changed hero record format."
+        )
+
+    balance_lines = []
+    if daily_income is not None:
+        source_hero = next(hero for hero in in_save.heroes if hero.name == in_span.name)
+        army_value, rate, multiplier, army_changes, stat_changes = _balance_hero(
+            source_hero, daily_income, extra_turns, source_turn
+        )
+        _apply_balanced_hero(in_raw, source_hero, army_changes, stat_changes)
+        balance_lines.extend((
+            f"Balance: source turn {source_turn}, extra turns {extra_turns}, daily income {daily_income} Gold",
+            f"Army value {army_value} Gold; daily bonus rate {rate:.8f}; multiplier {multiplier:.8f}",
+        ))
+        balance_lines.extend(
+            f"Army {name}: {original} → {adjusted}"
+            for _, name, original, adjusted in army_changes
+        )
+        balance_lines.extend(
+            f"{stat.title()}: base {base}, daily growth {growth:.8f}, "
+            f"raw bonus {raw_bonus:.8f}, rounded bonus +{bonus}, "
+            f"saved stat {original} → {adjusted}"
+            for stat, (base, original, growth, raw_bonus, bonus, adjusted) in stat_changes.items()
         )
 
     # Copy hero bytes 1:1.
@@ -517,6 +649,9 @@ def swap_hero(
 
     msg = [
         f"Copied hero '{in_span.name}' bytes: input[{in_span.start}:{in_span.end}] -> output[{out_span.start}:{out_span.end}]",
+        f"Source save turn: {source_turn if source_turn is not None else 'unknown (filename does not match day-week-month convention)'}",
+        f"Source hero permanent_primary_skills: {json.dumps(permanent_primary_skills)}",
+        *balance_lines,
         f"Wrote modified save: {out_path}",
     ]
     if owner_off is not None:
@@ -550,6 +685,8 @@ def main() -> None:
     p.add_argument("--set-x", type=int, default=None, help="New X coordinate")
     p.add_argument("--set-y", type=int, default=None, help="New Y coordinate")
     p.add_argument("--set-z", type=int, default=None, help="New Z level: 0 surface, 1 underground")
+    p.add_argument("--daily-income", type=int, default=None, help="Gold income per source turn for balancing")
+    p.add_argument("--extra-turns", type=int, default=None, help="Turns to catch up for balancing")
 
     p.add_argument(
         "--h3tools-path",
@@ -563,6 +700,8 @@ def main() -> None:
     coords = [args.set_x, args.set_y, args.set_z]
     if any(v is not None for v in coords) and not all(v is not None for v in coords):
         raise SystemExit("If setting coordinates, you must provide --set-x, --set-y, and --set-z together.")
+    if (args.daily_income is None) != (args.extra_turns is None):
+        raise SystemExit("Balancing requires both --daily-income and --extra-turns.")
 
     swap_hero(
         input_path=args.input,
@@ -574,6 +713,8 @@ def main() -> None:
         set_y=args.set_y,
         set_z=args.set_z,
         h3tools_path=args.h3tools_path,
+        daily_income=args.daily_income,
+        extra_turns=args.extra_turns,
     )
 
 

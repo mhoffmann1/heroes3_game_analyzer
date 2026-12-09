@@ -36,7 +36,7 @@ MINE_TYPES = [
     "gem_ponds",
     "gold_mines",
 ]
-INCREMENTAL_CACHE_VERSION = 5
+INCREMENTAL_CACHE_VERSION = 6
 INCREMENTAL_CACHE_FILENAME = ".incremental_state.json"
 
 
@@ -540,6 +540,12 @@ def extract_game_data(
                         "defense": defense_skill,
                         "spell_power": stats.get("power", 0),
                         "knowledge": stats.get("knowledge", 0)
+                    },
+                    "permanent_primary_skills": {
+                        "attack": hero.basestats["attack"],
+                        "defense": hero.basestats["defense"],
+                        "spell_power": hero.basestats["power"],
+                        "knowledge": hero.basestats["knowledge"],
                     },
                     "secondary_skills": [
                         {"name": skill.name, "level": skill.level}

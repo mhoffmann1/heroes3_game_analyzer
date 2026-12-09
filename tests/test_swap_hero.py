@@ -1,12 +1,21 @@
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
 from types import SimpleNamespace
 
+from h3tools import Savefile
 from swap_hero import (
     HeroSpan,
     ACTIVE_HERO_TABLE_SUFFIX,
+    _get_hero_full_span,
+    _get_permanent_primary_skills,
+    _balance_hero,
+    _apply_balanced_hero,
     _find_source_hero_object_id,
     _place_hero_map_object,
     _register_active_hero,
+    turn_from_save_filename,
 )
 
 
@@ -15,6 +24,64 @@ def empty_tile():
 
 
 class SwapHeroMapObjectTests(unittest.TestCase):
+    def test_balance_rounds_army_halves_up_and_uses_artifact_free_growth(self):
+        hero = SimpleNamespace(
+            name="Pikeman", army=[{"name": "Pikeman", "count": 1}],
+            basestats={"attack": 2, "defense": 1, "power": 0, "knowledge": 0},
+            stats={"attack": 5, "defense": 1, "power": 0, "knowledge": 0},
+        )
+        value, rate, multiplier, army, stats = _balance_hero(hero, 30, 1, 4)
+        self.assertEqual((60, 0.5, 1.5), (value, rate, multiplier))
+        self.assertEqual([(0, "Pikeman", 1, 2)], army)
+        self.assertEqual((2, 5, 0.5, 0.5, 1, 6), stats["attack"])
+        self.assertEqual(1, stats["defense"][4])
+
+    def test_balanced_real_hero_reparses_with_new_army_and_stats(self):
+        source = Path(__file__).resolve().parents[1] / "20102026.GM4"
+        save = Savefile(str(source), parse_heroes=False)
+        with redirect_stdout(StringIO()):
+            _get_hero_full_span(save, "Solmyr")
+        hero = next(item for item in save.heroes if item.name == "Solmyr")
+        original_army = [stack["count"] for stack in hero.army]
+        original_stats = dict(hero.stats)
+        original_base = dict(hero.basestats)
+        army_value = 1_910_400
+        value, rate, multiplier, army, stats = _balance_hero(hero, army_value, 1, 38)
+        self.assertEqual((army_value, 1.0, 2.0), (value, rate, multiplier))
+        raw = bytearray(save.raw)
+        _apply_balanced_hero(raw, hero, army, stats)
+        hero.bytes = raw[hero.span[0]:hero.span[1]]
+        with redirect_stdout(StringIO()):
+            hero.parse()
+        self.assertEqual([count * 2 for count in original_army],
+                         [stack["count"] for stack in hero.army])
+        for stat in ("attack", "defense", "power", "knowledge"):
+            self.assertEqual(original_stats[stat] + 1, hero.stats[stat])
+            self.assertEqual(original_base[stat] + 1, hero.basestats[stat])
+
+    def test_save_filename_day_week_month_converts_to_turn(self):
+        self.assertEqual(turn_from_save_filename("/saves/111.GM1"), 1)
+        self.assertEqual(turn_from_save_filename("/saves/322.gm4"), 38)
+        self.assertEqual(turn_from_save_filename("/saves/741.GM8"), 28)
+        self.assertEqual(turn_from_save_filename("/saves/119.GM2"), 225)
+
+    def test_unrecognized_or_invalid_filename_has_no_turn(self):
+        for name in ("arena.GM4", "801.GM4", "151.GM4", "110.GM4",
+                     "322.GM9", "322.GM4.bak", "0322.GM4"):
+            with self.subTest(name=name):
+                self.assertIsNone(turn_from_save_filename(name))
+
+    def test_source_hero_permanent_stats_come_from_save(self):
+        source = Path(__file__).resolve().parents[1] / "20102026.GM4"
+        save = Savefile(str(source), parse_heroes=False)
+        with redirect_stdout(StringIO()):
+            _get_hero_full_span(save, "sOlMyR")
+
+        self.assertEqual(
+            _get_permanent_primary_skills(save, "Solmyr"),
+            {"attack": 36, "defense": 30, "spell_power": 21, "knowledge": 21},
+        )
+
     def test_prefers_native_hota_hero_object_four_tiles_left_of_position(self):
         raw = bytearray(80)
         span = HeroSpan("Solmyr", 0, 80)
