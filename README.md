@@ -57,6 +57,32 @@ removed, or inserted out of order, the analyzer automatically performs a safe
 full rebuild. The first run after upgrading from an older analyzer version also
 builds the incremental cache once.
 
+For a comparison, select **Compare 2 games** in the launcher. Choose two
+different savegame folders, give each a different processed game name, and
+choose one player and graph color for each game in the launcher. The graph
+colors default to red and blue. Click **Process and start
+dashboard**. The launcher processes both folders into their own
+`processed_games` directories and opens a dashboard showing only those players.
+The chart compares their
+metrics by game day, and the cards and hero tables show each player's latest
+save. The games are treated as independent runs of the same map: each player's
+town count is shown against the map's total, so both players can control the
+same number of towns at once. Monitoring, when enabled, watches both savegame
+folders. The comparison also shows achievements earned by each selected player.
+First-to-unlock awards are calculated separately within each game using all
+players in that game; the same achievement can therefore appear for both
+selected players. The comparison also shows when each selected player first
+had Town Portal, Dimension Door, and Fly. The shared discovery map uses light
+transparent overlays in the chosen colors at the same game day; overlapping
+tiles show both colors. When local map graphics are available, they appear
+beneath the overlays. Each game has a hero picker for the selected map day.
+Choose heroes to see their last saved positions, with lines between consecutive
+saved days on the same level. Hover over a marker for that day's primary skills
+and army. Every selected hero's movement line uses that game's chosen graph
+color; a larger labeled marker shows the hero's latest saved position.
+The map movement control shows both players' selected heroes or either player's
+heroes alone; both discovery overlays remain visible in every view.
+
 After processing, the launcher restarts the dashboard and open dashboard tabs
 reload automatically. Use **Stop** or close the GUI to stop both monitoring and
 the dashboard server.
@@ -213,6 +239,9 @@ with `--out`.
 - The destination map tile must be empty.
 - Only surface placement (`--set-z 0`) is currently supported.
 
+Placing a hero reveals the surrounding five-tile radius to its assigned player
+in the target save, so that player can see the new starting position.
+
 Back up important saves before testing modified files in the game.
 
 The repository includes `arena.GM4`, a known-good target save with hero hiring
@@ -319,20 +348,20 @@ venv_heroes/bin/python swap_hero_gui.py
 ```
 
 Add up to four heroes with **Add another hero**. For each hero, choose a source
-save, enter the hero name, optional nonnegative whole-number daily income, and
-new owner. Choose the first empty surface tile; subsequent heroes are placed
+save, enter the hero name, optional nonnegative whole-number daily income,
+the hero's actual final turn for balancing, and new owner. Choose the first empty surface tile; subsequent heroes are placed
 one tile to its right. **Transfer heroes** processes the rows in order and
 writes the final save only if every transfer succeeds. The included `arena.GM4`
 is the default base save. After success, the result becomes the next base save.
 
-**Balance heroes** starts unchecked. It uses `DWM.GM1`–`DWM.GM8` source
-filenames to find the latest turn. Enter Daily income for each hero whose save
-is earlier; heroes at the latest turn transfer unchanged. For an earlier hero,
+**Balance heroes** starts unchecked. Enter each hero's actual **Final turn**;
+the latest entered turn sets the comparison point. Enter Daily income for each
+hero with an earlier final turn; heroes at the latest turn transfer unchanged. For an earlier hero,
 the tool values the current army in Gold using the same creature prices as the
 dashboard, then multiplies every stack by
-`(1 + daily_income / army_gold_value) ** extra_turns`. Creature counts are
+`1 + (daily_income / army_gold_value) * extra_turns`. Creature counts are
 rounded to whole numbers, with halves rounded upward. Each primary stat gains
-`ceil(artifact_free_stat / source_turn * extra_turns)`; equipped artifact
+`ceil(artifact_free_stat / final_turn * extra_turns)`; equipped artifact
 bonuses are preserved. The log shows the army value, rate, multiplier, stack
 counts, and per-stat growth and bonuses. Balancing requires an army with a
 nonzero Gold value if Daily income is positive.

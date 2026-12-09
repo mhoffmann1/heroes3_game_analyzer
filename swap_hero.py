@@ -163,10 +163,7 @@ def _balance_hero(hero, daily_income: int, extra_turns: int, source_turn: int):
         raise ValueError(f"Cannot balance {hero.name}: army Gold value is zero.")
 
     daily_bonus_rate = daily_income / army_value if army_value else 0.0
-    try:
-        multiplier = (1 + daily_bonus_rate) ** extra_turns
-    except OverflowError as exc:
-        raise ValueError(f"Army multiplier for {hero.name} is too large.") from exc
+    multiplier = 1 + daily_bonus_rate * extra_turns
     if not math.isfinite(multiplier):
         raise ValueError(f"Army multiplier for {hero.name} is too large.")
 
@@ -359,7 +356,12 @@ def _get_hero_coords(raw: bytearray, hero_span: HeroSpan) -> Tuple[int, int, int
 
 
 def _find_source_hero_object_id(save, hero_span: HeroSpan) -> int:
-    """Find the hero object ID stored in the source adventure-map tile."""
+    """Find this hero's map object, excluding neighboring heroes' objects."""
+    hero = next((item for item in save.heroes
+                 if item.name.strip().casefold() == hero_span.name.strip().casefold()), None)
+    if hero is None or not isinstance(hero.index, int) or not 0 <= hero.index <= 0xFF:
+        raise ValueError(f"Could not determine the hero record ID for '{hero_span.name}'.")
+    hero_id = hero.index
     x, y, z = _get_hero_coords(save.raw, hero_span)
     map_size = int(save.mapdata.get("size") or 0)
     levels = int(save.mapdata.get("levels") or 0)
@@ -385,17 +387,21 @@ def _find_source_hero_object_id(save, hero_span: HeroSpan) -> int:
         (x - 1, y - 1),
         (x, y - 1),
     )
+    nearby_ids = []
     for tile_x, tile_y in candidates:
         if not (0 <= tile_x < map_size and 0 <= tile_y < map_size):
             continue
         tile_index = z * map_size * map_size + tile_y * map_size + tile_x
         _, tile, _ = save.maptiles[tile_index]
         if len(tile) >= 18 and tile[8] == 0x22:
-            return int.from_bytes(tile[14:18], "little")
+            tile_id = int.from_bytes(tile[14:18], "little")
+            if tile_id == hero_id:
+                return hero_id
+            nearby_ids.append(tile_id)
 
     raise ValueError(
         f"Could not find the source map object for hero '{hero_span.name}' "
-        f"near ({x},{y},{z})."
+        f"(record ID {hero_id}) near ({x},{y},{z}); nearby hero IDs: {nearby_ids}."
     )
 
 
@@ -439,6 +445,24 @@ def _place_hero_map_object(
     patched[18:22] = b"\x00" * 4  # No additional object definitions.
     raw[tile_offset:tile_offset + tile_size] = patched
     return tile_index, tile_offset
+
+
+def _reveal_hero_start(save, raw: bytearray, owner: int, x: int, y: int, z: int) -> None:
+    """Reveal the hero's starting area to its owner in the target save."""
+    if not 0 <= owner < 8:
+        raise ValueError("An active hero must have one of the eight player owners.")
+    size = int(save.mapdata["size"])
+    levels = int(save.mapdata["levels"])
+    visibility_start = save.map_visibility_section
+    visibility_end = visibility_start + 2 * size * size * levels
+    if visibility_start <= 0 or visibility_end > len(raw):
+        raise ValueError("Could not locate the target map visibility data.")
+    for tile_y in range(max(0, y - 5), min(size, y + 6)):
+        for tile_x in range(max(0, x - 5), min(size, x + 6)):
+            if (tile_x - x) ** 2 + (tile_y - y) ** 2 > 25:
+                continue
+            offset = visibility_start + 2 * (z * size * size + tile_y * size + tile_x)
+            raw[offset] |= 1 << owner
 
 
 ACTIVE_HERO_TABLE_SUFFIX = bytes.fromhex(
@@ -554,12 +578,15 @@ def swap_hero(
     h3tools_path: Optional[str] = None,
     daily_income: Optional[int] = None,
     extra_turns: Optional[int] = None,
+    source_turn: Optional[int] = None,
 ) -> None:
-    source_turn = turn_from_save_filename(input_path)
+    if source_turn is not None and source_turn < 1:
+        raise ValueError("Source turn must be a positive whole number.")
+    source_turn = source_turn if source_turn is not None else turn_from_save_filename(input_path)
     if (daily_income is None) != (extra_turns is None):
         raise ValueError("Balance requires both daily income and extra turns.")
     if daily_income is not None and source_turn is None:
-        raise ValueError("Balance requires a DWM.GM1–GM8 source save filename.")
+        raise ValueError("Balance requires --source-turn or a DWM.GM1–GM8 source save filename.")
     in_save = _load_savefile_with_h3tools(input_path, h3tools_path=h3tools_path)
     out_save = _load_savefile_with_h3tools(output_path, h3tools_path=h3tools_path)
 
@@ -636,6 +663,7 @@ def swap_hero(
             z=set_z,
         )
         effective_owner = owner_byte if owner_byte is not None else out_raw[out_span.start + 0x20]
+        _reveal_hero_start(out_save, out_raw, effective_owner, set_x, set_y, set_z)
         registry_entry = _register_active_hero(
             out_raw,
             hero_object_id=source_hero_object_id,
@@ -649,7 +677,7 @@ def swap_hero(
 
     msg = [
         f"Copied hero '{in_span.name}' bytes: input[{in_span.start}:{in_span.end}] -> output[{out_span.start}:{out_span.end}]",
-        f"Source save turn: {source_turn if source_turn is not None else 'unknown (filename does not match day-week-month convention)'}",
+        f"Source hero final turn: {source_turn if source_turn is not None else 'unknown (filename does not match day-week-month convention)'}",
         f"Source hero permanent_primary_skills: {json.dumps(permanent_primary_skills)}",
         *balance_lines,
         f"Wrote modified save: {out_path}",
@@ -687,6 +715,8 @@ def main() -> None:
     p.add_argument("--set-z", type=int, default=None, help="New Z level: 0 surface, 1 underground")
     p.add_argument("--daily-income", type=int, default=None, help="Gold income per source turn for balancing")
     p.add_argument("--extra-turns", type=int, default=None, help="Turns to catch up for balancing")
+    p.add_argument("--source-turn", type=int, default=None,
+                   help="Actual final turn for the source hero; overrides the save filename")
 
     p.add_argument(
         "--h3tools-path",
@@ -715,6 +745,7 @@ def main() -> None:
         h3tools_path=args.h3tools_path,
         daily_income=args.daily_income,
         extra_turns=args.extra_turns,
+        source_turn=args.source_turn,
     )
 
 
