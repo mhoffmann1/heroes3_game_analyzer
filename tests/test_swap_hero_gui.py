@@ -29,15 +29,17 @@ class SwapHeroGUICommandTests(unittest.TestCase):
             gui = HeroTransferGUI.__new__(HeroTransferGUI)
             gui.hero_rows = [
                 {"source": variable(str(source)), "hero": variable(hero),
-                 "income": variable(income), "owner": variable(owner)}
-                for source, hero, income, owner in (
-                    (sources[0], "Gelu", "500", "Red"),
-                    (sources[1], "Solmyr", "", "Blue"),
+                 "income": variable(income), "turn": variable(turn),
+                 "owner": variable(owner)}
+                for source, hero, income, turn, owner in (
+                    (sources[0], "Gelu", "500", "35", "Red"),
+                    (sources[1], "Solmyr", "", "42", "Blue"),
                 )
             ]
             gui.hero_rows.append({
                 "source": variable(""), "hero": variable(""),
-                "income": variable(""), "owner": variable("Red"),
+                "income": variable(""), "turn": variable(""),
+                "owner": variable("Red"),
             })
             gui.target_var = variable(str(target))
             gui.result_var = variable(str(root / "result.GM4"))
@@ -50,7 +52,7 @@ class SwapHeroGUICommandTests(unittest.TestCase):
             self.assertEqual(2, len(config.heroes))
             self.assertEqual(["Gelu", "Solmyr"], [entry.hero for entry in config.heroes])
             self.assertEqual([500, None], [entry.daily_income for entry in config.heroes])
-            self.assertEqual([1, 38], [entry.turn for entry in config.heroes])
+            self.assertEqual([35, 42], [entry.turn for entry in config.heroes])
 
     def test_daily_income_accepts_only_nonnegative_whole_numbers(self):
         for value in ("", "0", "12345"):
@@ -58,13 +60,13 @@ class SwapHeroGUICommandTests(unittest.TestCase):
         for value in ("-1", "1.5", "12 Gold", " 10", "١٠"):
             self.assertFalse(valid_income_text(value))
 
-    def test_balance_gaps_use_latest_source_turn(self):
+    def test_balance_gaps_use_entered_final_turn(self):
         entries = [
-            HeroTransferEntry(Path("111.GM4"), "Gelu", 500, "Red", 1),
-            HeroTransferEntry(Path("322.GM4"), "Solmyr", 1000, "Blue", 38),
+            HeroTransferEntry(Path("111.GM4"), "Gelu", 500, "Red", 35),
+            HeroTransferEntry(Path("322.GM4"), "Solmyr", 1000, "Blue", 42),
             HeroTransferEntry(Path("222.GM4"), "Rissa", 0, "Tan", 37),
         ]
-        self.assertEqual([37, 0, 1], balance_turn_gaps(entries))
+        self.assertEqual([7, 0, 5], balance_turn_gaps(entries))
         with self.assertRaises(ValueError):
             balance_turn_gaps(entries + [HeroTransferEntry(Path("other.GM4"), "X", None, "Red", None)])
 
@@ -205,14 +207,31 @@ class SwapHeroGUICommandTests(unittest.TestCase):
         self.assertIn("Gelu", error.call_args.args[1])
         thread.assert_not_called()
 
+    def test_balance_requires_manually_entered_final_turns(self):
+        entries = (
+            HeroTransferEntry(Path("111.GM4"), "Gelu", 500, "Red", None),
+            HeroTransferEntry(Path("322.GM4"), "Solmyr", 1000, "Blue", 42),
+        )
+        config = TransferConfiguration(entries, Path("arena.GM4"), Path("out.GM4"), 10, 15, True)
+        gui = HeroTransferGUI.__new__(HeroTransferGUI)
+        gui.transfer_running = False
+        gui._configuration = lambda: config
+        gui._set_log = lambda value: None
+        with patch.object(swap_hero_gui.messagebox, "showerror") as error, patch.object(
+            swap_hero_gui.threading, "Thread"
+        ) as thread:
+            gui.start_transfer()
+        self.assertIn("Final turn", error.call_args.args[1])
+        thread.assert_not_called()
+
     def test_balanced_batch_passes_bonus_only_to_earlier_hero(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             arena = root / "arena.GM4"
             arena.write_bytes(b"arena")
             entries = (
-                HeroTransferEntry(root / "111.GM4", "Gelu", 500, "Red", 1),
-                HeroTransferEntry(root / "322.GM4", "Solmyr", None, "Blue", 38),
+                HeroTransferEntry(root / "111.GM4", "Gelu", 500, "Red", 35),
+                HeroTransferEntry(root / "322.GM4", "Solmyr", None, "Blue", 42),
             )
             config = TransferConfiguration(entries, arena, root / "result.GM4", 10, 15, True)
             commands = []
@@ -236,8 +255,10 @@ class SwapHeroGUICommandTests(unittest.TestCase):
                 gui._run_transfers(config)
 
             self.assertEqual("500", commands[0][commands[0].index("--daily-income") + 1])
-            self.assertEqual("37", commands[0][commands[0].index("--extra-turns") + 1])
+            self.assertEqual("7", commands[0][commands[0].index("--extra-turns") + 1])
+            self.assertEqual("35", commands[0][commands[0].index("--source-turn") + 1])
             self.assertNotIn("--daily-income", commands[1])
+            self.assertNotIn("--source-turn", commands[1])
             self.assertEqual(("done", 0), list(gui.events.queue)[-1])
 
     def test_builds_surface_transfer_command(self):

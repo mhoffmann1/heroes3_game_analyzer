@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from frozen_runtime import app_directory, worker_command
-from swap_hero import turn_from_save_filename
 
 try:
     import tkinter as tk
@@ -63,9 +62,9 @@ def valid_income_text(value: str) -> bool:
 
 
 def balance_turn_gaps(entries: list[HeroTransferEntry]) -> list[int]:
-    """Return each hero's turn gap to the latest source save."""
+    """Return each hero's turn gap to the latest user-entered final turn."""
     if any(entry.turn is None for entry in entries):
-        raise ValueError("Balance requires DWM.GM1–GM8 source filenames for every hero.")
+        raise ValueError("Enter Final turn for every hero to balance them.")
     latest_turn = max(entry.turn for entry in entries)
     return [latest_turn - entry.turn for entry in entries]
 
@@ -81,6 +80,7 @@ def build_swap_command(
     y: int,
     daily_income: int | None = None,
     extra_turns: int | None = None,
+    source_turn: int | None = None,
 ) -> list[str]:
     """Build the CLI command used by the GUI."""
     command = worker_command("transfer-hero", "swap_hero.py", python=python) + [
@@ -103,6 +103,8 @@ def build_swap_command(
     ]
     if daily_income is not None and extra_turns is not None:
         command.extend(("--daily-income", str(daily_income), "--extra-turns", str(extra_turns)))
+        if source_turn is not None:
+            command.extend(("--source-turn", str(source_turn)))
     return command
 
 
@@ -235,10 +237,11 @@ class HeroTransferGUI:
         source_var = tk.StringVar()
         hero_var = tk.StringVar()
         income_var = tk.StringVar()
+        turn_var = tk.StringVar()
         owner_var = tk.StringVar(value=OWNERS[0])
         row = {
             "frame": frame, "source": source_var, "hero": hero_var,
-            "income": income_var, "owner": owner_var,
+            "income": income_var, "turn": turn_var, "owner": owner_var,
         }
         row["label"] = ttk.Label(frame, text=f"Hero {row_number}", width=8)
         row["label"].grid(row=0, column=0, sticky="w")
@@ -258,6 +261,11 @@ class HeroTransferGUI:
         ttk.Label(details, text="Daily income").pack(side="left")
         ttk.Entry(
             details, textvariable=income_var, width=9, validate="key",
+            validatecommand=(self.root.register(valid_income_text), "%P"),
+        ).pack(side="left", padx=(5, 14))
+        ttk.Label(details, text="Final turn (balance)").pack(side="left")
+        ttk.Entry(
+            details, textvariable=turn_var, width=6, validate="key",
             validatecommand=(self.root.register(valid_income_text), "%P"),
         ).pack(side="left", padx=(5, 14))
         ttk.Label(details, text="Owner").pack(side="left")
@@ -352,7 +360,8 @@ class HeroTransferGUI:
             source_text = row["source"].get().strip()
             hero = row["hero"].get().strip()
             income_text = row["income"].get().strip()
-            if not any((source_text, hero, income_text)):
+            turn_text = row["turn"].get().strip()
+            if not any((source_text, hero, income_text, turn_text)):
                 continue
             source = Path(source_text).expanduser()
             if not source.is_file():
@@ -369,6 +378,13 @@ class HeroTransferGUI:
             except ValueError:
                 messagebox.showerror("Invalid daily income", f"Hero {number} income is too large.")
                 return None
+            try:
+                turn = int(turn_text) if turn_text and valid_income_text(turn_text) else None
+            except ValueError:
+                turn = None
+            if turn_text and (turn is None or turn < 1):
+                messagebox.showerror("Invalid final turn", f"Hero {number} final turn must be a positive whole number.")
+                return None
             owner = row["owner"].get()
             if owner not in OWNERS:
                 messagebox.showerror("Invalid owner", f"Choose a player color for hero {number}.")
@@ -377,13 +393,16 @@ class HeroTransferGUI:
             heroes.append(HeroTransferEntry(
                 source=source, hero=hero,
                 daily_income=daily_income,
-                owner=owner, turn=turn_from_save_filename(str(source)),
+                owner=owner, turn=turn,
             ))
         if not heroes:
             messagebox.showerror("Missing heroes", "Add at least one source save and hero name.")
             return None
         if len({entry.hero.casefold() for entry in heroes}) != len(heroes):
             messagebox.showerror("Duplicate hero", "Each hero name can only be transferred once.")
+            return None
+        if self.balance_var.get() and len(heroes) > 1 and any(entry.turn is None for entry in heroes):
+            messagebox.showerror("Missing final turn", "Enter Final turn for every hero to balance them.")
             return None
         if not target.is_file():
             messagebox.showerror("Invalid arena", "Choose an existing arena or base save file.")
@@ -439,7 +458,7 @@ class HeroTransferGUI:
                     )
                     return
             latest = max(entry.turn for entry in config.heroes)
-            self._append_log(f"Latest source save: turn {latest}\n")
+            self._append_log(f"Latest final turn: {latest}\n")
             for entry, gap in zip(config.heroes, gaps):
                 self._append_log(
                     f"{entry.hero}: turn {entry.turn}, {gap} turn(s) behind, "
@@ -476,6 +495,7 @@ class HeroTransferGUI:
                         entry.owner, config.x + index, config.y,
                         daily_income=entry.daily_income if gaps[index] else None,
                         extra_turns=gaps[index] if gaps[index] else None,
+                        source_turn=entry.turn if gaps[index] else None,
                     )
                     self.events.put((
                         "log", f"\nHero {index + 1}/{len(config.heroes)}: {entry.hero} "

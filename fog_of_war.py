@@ -47,6 +47,9 @@ def _hero_hover_text(row, name, day, level, x, y):
              f"{'Surface' if level == 0 else 'Underground'} ({x}, {y})",
              f"A: {stat('attack')}  D: {stat('defense')}  "
              f"P: {stat('power')}  K: {stat('knowledge')}"]
+    source_save = row.get("source_save")
+    if isinstance(source_save, str) and source_save:
+        lines.append(f"Save: {escape(source_save)}")
     army = row.get("army")
     if not isinstance(army, (list, tuple)):
         lines.append("Army: unavailable")
@@ -128,6 +131,7 @@ def _hero_track_traces(heroes, player, selected_day, selected_heroes, colors,
                     ))
                 traces.append(go.Scatter(
                     x=xs, y=ys, text=labels, mode="lines+markers",
+                    name=name,
                     line=dict(color=colors[name], width=3),
                     marker=dict(color=colors[name], size=9,
                                 line=dict(color="#181818", width=1)),

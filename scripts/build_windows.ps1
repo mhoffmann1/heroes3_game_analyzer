@@ -26,7 +26,7 @@ try {
 
     & $Python -m PyInstaller @common @web `
         --name Heroes3Dashboard `
-        --hidden-import read_save --hidden-import dashboard `
+        --hidden-import read_save --hidden-import dashboard --hidden-import compare_dashboard `
         --add-data "${project}\creature_ai_values.json:." `
         --add-data "${project}\unit_stats.json:." `
         --add-data "${project}\assets:assets" `

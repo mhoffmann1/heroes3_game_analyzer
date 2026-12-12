@@ -374,14 +374,18 @@ def parse_data(data):
             })
 
     # Create Panda DataFrame from hero army levels
-    df_heroes_army_levels = pd.DataFrame(hero_army_levels).fillna(0)
+    df_heroes_army_levels = pd.DataFrame(
+        hero_army_levels, columns=["Hero", "Owner", "Day"] if not hero_army_levels else None
+    ).fillna(0)
     army_cols = [c for c in df_heroes_army_levels if c not in ["Hero", "Owner", "Day"]]
     df_heroes_army_levels[army_cols] = df_heroes_army_levels[army_cols].fillna(0).astype(int)
     sorted_cols = ["Hero", "Owner", "Day"] + sorted(army_cols, key=sort_key)
     df_heroes_army_levels = df_heroes_army_levels[sorted_cols]
 
     # Create Panda DataFrame from town army levels
-    df_towns_army_levels = pd.DataFrame(town_army_levels).fillna(0)
+    df_towns_army_levels = pd.DataFrame(
+        town_army_levels, columns=["Town", "Owner", "Day"] if not town_army_levels else None
+    ).fillna(0)
     army_cols = [c for c in df_towns_army_levels if c not in ["Town", "Owner", "Day"]]
     df_towns_army_levels[army_cols] = df_towns_army_levels[army_cols].fillna(0).astype(int)
     sorted_cols = ["Town", "Owner", "Day"] + sorted(army_cols, key=sort_key)

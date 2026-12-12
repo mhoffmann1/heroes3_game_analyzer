@@ -1,4 +1,5 @@
 import queue
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -62,6 +63,91 @@ class LauncherHelpersTests(unittest.TestCase):
 
         open_browser.assert_not_called()
         launcher.status_var.set.assert_called_once_with("Dashboard is running.")
+
+    def test_compare_configuration_rejects_shared_output_name(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            first = Path(temporary_directory) / "first"
+            second = Path(temporary_directory) / "second"
+            first.mkdir()
+            second.mkdir()
+            (first / "111.GM1").write_bytes(b"first")
+            (second / "111.GM1").write_bytes(b"second")
+            launcher = AnalyzerLauncher.__new__(AnalyzerLauncher)
+            launcher.path_var = Mock(get=Mock(return_value=str(first)))
+            launcher.path2_var = Mock(get=Mock(return_value=str(second)))
+            launcher.output_var = Mock(get=Mock(return_value="Game"))
+            launcher.output2_var = Mock(get=Mock(return_value="game"))
+            launcher.port_var = Mock(get=Mock(return_value="8050"))
+            launcher.color1_var = Mock(get=Mock(return_value="Red"))
+            launcher.color2_var = Mock(get=Mock(return_value="Blue"))
+            with patch("launcher.messagebox.showerror") as error:
+                self.assertIsNone(launcher._compare_configuration())
+            error.assert_called_once()
+
+    def test_compare_configuration_accepts_distinct_games(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            first = Path(temporary_directory) / "first"
+            second = Path(temporary_directory) / "second"
+            first.mkdir()
+            second.mkdir()
+            (first / "111.GM1").write_bytes(b"first")
+            (second / "111.GM1").write_bytes(b"second")
+            launcher = AnalyzerLauncher.__new__(AnalyzerLauncher)
+            launcher.path_var = Mock(get=Mock(return_value=str(first)))
+            launcher.path2_var = Mock(get=Mock(return_value=str(second)))
+            launcher.output_var = Mock(get=Mock(return_value="First"))
+            launcher.output2_var = Mock(get=Mock(return_value="Second"))
+            launcher.port_var = Mock(get=Mock(return_value="8050"))
+            launcher.color1_var = Mock(get=Mock(return_value="Red"))
+            launcher.color2_var = Mock(get=Mock(return_value="Blue"))
+            self.assertEqual(((first, "First"), (second, "Second"), 8050),
+                             launcher._compare_configuration())
+
+            launcher.color2_var = Mock(get=Mock(return_value="Red"))
+            with patch("launcher.messagebox.showerror") as error:
+                self.assertIsNone(launcher._compare_configuration())
+            error.assert_called_once_with(
+                "Invalid graph colors", "Choose two different graph colors.")
+
+    def test_selected_players_are_checked_from_main_form_values(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            for name, colors in (("First", ["Red", "Blue"]),
+                                 ("Second", ["Blue", "Green"])):
+                output = root / "processed_games" / name
+                output.mkdir(parents=True)
+                (output / "combined_player_data.json").write_text(json.dumps([
+                    {"players": {color: {} for color in colors}}
+                ]))
+            launcher = AnalyzerLauncher.__new__(AnalyzerLauncher)
+            launcher.targets = [(root / "raw1", "First"), (root / "raw2", "Second")]
+            launcher.selected_players = ("Red", "Green")
+            launcher.status_var = Mock()
+            launcher.start_button = Mock()
+            launcher.stop_button = Mock()
+            with patch("launcher.PROJECT_DIR", root):
+                self.assertTrue(launcher._selected_players_available())
+                launcher.selected_players = ("Red", "Tan")
+                self.assertFalse(launcher._selected_players_available())
+            launcher.status_var.set.assert_called_with(
+                "Tan was not found in Second. Choose another player.")
+
+    def test_compare_dashboard_receives_selected_graph_colors(self):
+        launcher = AnalyzerLauncher.__new__(AnalyzerLauncher)
+        launcher.comparing = True
+        launcher.dashboard_process = None
+        launcher.targets = [(Path("raw1"), "First"), (Path("raw2"), "Second")]
+        launcher.selected_players = ("Red", "Green")
+        launcher.selected_colors = ("Purple", "Orange")
+        launcher.port = 8050
+        with patch("launcher.worker_command", return_value=["python", "compare"]), \
+             patch("launcher.subprocess.Popen") as popen, \
+             patch("launcher.threading.Thread"):
+            launcher._restart_dashboard()
+        command = popen.call_args.args[0]
+        self.assertEqual("#6f3b88", command[command.index("--color1") + 1])
+        self.assertEqual("#c76b20", command[command.index("--color2") + 1])
+        self.assertEqual("Green", command[command.index("--player2") + 1])
 
 
 if __name__ == "__main__":

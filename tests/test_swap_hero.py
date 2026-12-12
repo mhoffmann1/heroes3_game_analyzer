@@ -14,7 +14,9 @@ from swap_hero import (
     _apply_balanced_hero,
     _find_source_hero_object_id,
     _place_hero_map_object,
+    _reveal_hero_start,
     _register_active_hero,
+    swap_hero,
     turn_from_save_filename,
 )
 
@@ -35,6 +37,16 @@ class SwapHeroMapObjectTests(unittest.TestCase):
         self.assertEqual([(0, "Pikeman", 1, 2)], army)
         self.assertEqual((2, 5, 0.5, 0.5, 1, 6), stats["attack"])
         self.assertEqual(1, stats["defense"][4])
+
+    def test_army_bonus_grows_linearly_over_extra_turns(self):
+        hero = SimpleNamespace(
+            name="Pikeman", army=[{"name": "Pikeman", "count": 3}],
+            basestats={"attack": 0, "defense": 0, "power": 0, "knowledge": 0},
+            stats={"attack": 0, "defense": 0, "power": 0, "knowledge": 0},
+        )
+        value, rate, multiplier, army, _ = _balance_hero(hero, 90, 3, 10)
+        self.assertEqual((180, 0.5, 2.5), (value, rate, multiplier))
+        self.assertEqual([(0, "Pikeman", 3, 8)], army)
 
     def test_balanced_real_hero_reparses_with_new_army_and_stats(self):
         source = Path(__file__).resolve().parents[1] / "20102026.GM4"
@@ -71,6 +83,11 @@ class SwapHeroMapObjectTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIsNone(turn_from_save_filename(name))
 
+    def test_explicit_source_turn_must_be_positive(self):
+        with self.assertRaisesRegex(ValueError, "Source turn must be a positive"):
+            swap_hero("source.GM4", "arena.GM4", "Gelu", "out.GM4",
+                      daily_income=500, extra_turns=7, source_turn=0)
+
     def test_source_hero_permanent_stats_come_from_save(self):
         source = Path(__file__).resolve().parents[1] / "20102026.GM4"
         save = Savefile(str(source), parse_heroes=False)
@@ -105,6 +122,7 @@ class SwapHeroMapObjectTests(unittest.TestCase):
             raw=raw,
             mapdata={"size": 8, "levels": 1},
             maptiles=tiles,
+            heroes=[SimpleNamespace(name="Solmyr", index=45)],
         )
 
         self.assertEqual(45, _find_source_hero_object_id(save, span))
@@ -127,14 +145,33 @@ class SwapHeroMapObjectTests(unittest.TestCase):
         neighbouring_hero[7] |= 0x10
         neighbouring_hero[8] = 0x22
         neighbouring_hero[14:18] = (9).to_bytes(4, "little")
-        tiles[2 * 4 + 2] = (0, bytes(neighbouring_hero), 22)
+        tiles[2 * 4 + 0] = (0, bytes(neighbouring_hero), 22)
         save = SimpleNamespace(
             raw=raw,
             mapdata={"size": 4, "levels": 1},
             maptiles=tiles,
+            heroes=[SimpleNamespace(name="Sylvia", index=3)],
         )
 
         self.assertEqual(3, _find_source_hero_object_id(save, span))
+
+    def test_refuses_map_object_for_another_hero(self):
+        raw = bytearray(80)
+        span = HeroSpan("Solmyr", 0, 80)
+        raw[5:7] = (6).to_bytes(2, "big")
+        raw[7:9] = (1).to_bytes(2, "big")
+        raw[9:11] = (0).to_bytes(2, "big")
+        tiles = [(0, empty_tile(), 22) for _ in range(8 * 8)]
+        other_hero = bytearray(empty_tile())
+        other_hero[8] = 0x22
+        other_hero[14:18] = (7).to_bytes(4, "little")
+        tiles[1 * 8 + 2] = (0, bytes(other_hero), 22)
+        save = SimpleNamespace(
+            raw=raw, mapdata={"size": 8, "levels": 1}, maptiles=tiles,
+            heroes=[SimpleNamespace(name="Solmyr", index=45)],
+        )
+        with self.assertRaisesRegex(ValueError, "record ID 45.*nearby hero IDs: \\[7\\]"):
+            _find_source_hero_object_id(save, span)
 
     def test_places_hero_on_empty_fixed_size_tile(self):
         tile = empty_tile()
@@ -162,6 +199,21 @@ class SwapHeroMapObjectTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "already contains object type"):
             _place_hero_map_object(save, bytearray(tile), "Gelu", 148, 0, 0, 0)
+
+    def test_reveals_hero_start_only_to_its_owner(self):
+        save = SimpleNamespace(
+            mapdata={"size": 12, "levels": 2}, map_visibility_section=4,
+        )
+        raw = bytearray(4 + 2 * 12 * 12 * 2)
+        hero_offset = 4 + 2 * (12 * 12 + 6 * 12 + 6)
+        raw[hero_offset] = 0b10
+
+        _reveal_hero_start(save, raw, owner=0, x=6, y=6, z=1)
+
+        self.assertEqual(0b11, raw[hero_offset])
+        self.assertEqual(0b01, raw[hero_offset + 2 * 5])
+        self.assertEqual(0, raw[hero_offset + 2 * (5 * 12 + 5)])
+        self.assertEqual(0, raw[4 + 2 * (6 * 12 + 6)])
 
     def test_registers_confirmed_hota_active_hero_record(self):
         prefix = bytes(22)
