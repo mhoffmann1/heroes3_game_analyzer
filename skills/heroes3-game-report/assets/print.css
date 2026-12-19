@@ -1,0 +1,24 @@
+@page { size: A4; margin: 15mm 16mm; }
+* { box-sizing: border-box; }
+body { margin: 0; color: #17212b; font: 10.5pt/1.35 "DejaVu Sans", Arial, sans-serif; }
+h1, h2, h3 { color: #20364e; break-after: avoid; }
+h1 { font-size: 23pt; line-height: 1.15; margin: 0 0 5mm; }
+h2 { font-size: 15pt; margin: 6mm 0 3mm; }
+h3 { font-size: 11pt; margin: 4mm 0 2mm; }
+p { margin: 0 0 3mm; orphans: 3; widows: 3; }
+li { margin-bottom: 2mm; }
+table { width: 100%; border-collapse: collapse; margin: 3mm 0 4mm; font-size: 9.5pt; }
+thead { display: table-header-group; }
+tr { break-inside: avoid; }
+th, td { padding: 1.5mm 2mm; border-bottom: .2mm solid #dce3e9; text-align: left; }
+th { background: #eaf0f6; color: #20364e; }
+figure { margin: 4mm 0 6mm; break-inside: avoid; }
+figure svg { width: 100%; height: auto; display: block; }
+figcaption, .small { font-size: 8.7pt; color: #516376; }
+.chapter, .figure-page { break-before: page; }
+.chapter:first-child { break-before: auto; }
+.scope { border-left: 1mm solid #587b9d; padding: 3mm; background: #f2f5f8; }
+.trivia { display: grid; grid-template-columns: 1fr 1fr; gap: 4mm 6mm; }
+.trivia > div { break-inside: avoid; }
+a { color: #245c9e; }
+@media screen { body { max-width: 178mm; margin: 10mm auto; } }
