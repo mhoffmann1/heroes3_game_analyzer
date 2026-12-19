@@ -1,0 +1,4 @@
+interface:
+  display_name: "Heroes III Game Report"
+  short_description: "Illustrated game analysis and shareable PDF reports"
+  default_prompt: "Use $heroes3-game-report to analyze this Heroes III game and create a shareable PDF with many diagrams and save-derived trivia."
