@@ -16,6 +16,98 @@ from map_helper_app import ProcessedGameData, create_app, day_from_save_name, lo
 
 
 class StandaloneMapHelperTests(unittest.TestCase):
+    def test_search_results_persist_and_open_objects_on_their_map_level(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rows = pd.DataFrame([{
+                "day": 1, "player_color": "Blue", "fog_of_war": "1" * 8,
+                "hero_summary": [], "hero_details": [],
+                "town_summary": [{"town_name": "Bluehold", "coords": [1, 0, "Surface"]}],
+            }])
+            artifacts = [{"level": 1, "x": 0, "y": 1, "title": "Angel Wings",
+                          "category": "Artifact", "artifact_id": 0x48}]
+            creatures = [{"level": 0, "x": 0, "y": 0, "title": "Pikeman",
+                          "category": "Creature", "creature_level": 1}]
+            portals = [{"level": 1, "x": 1, "y": 1, "title": "Blue Portal",
+                        "category": "Portal"}]
+            app = Dash(__name__)
+            app.layout = register_map_helper(
+                app, rows, {"map_size": 2, "levels": 2}, directory,
+                default_player="Blue", lock_player=True,
+                artifact_provider=lambda: artifacts, creature_provider=lambda: creatures,
+                transport_provider=lambda: portals)
+            client = app.server.test_client()
+            suggestions = client.post("/_dash-update-component", json={
+                "output": "map_search_suggestions.children",
+                "outputs": {"id": "map_search_suggestions", "property": "children"},
+                "inputs": [{"id": "map_player", "property": "data", "value": "Blue"},
+                           {"id": "map_data_revision", "property": "data", "value": 0},
+                           {"id": "map_revision", "property": "data", "value": 0},
+                           {"id": "map_favourites_revision", "property": "data", "value": 0}],
+                "state": [], "changedPropIds": ["map_player.data"],
+            })
+            self.assertEqual(suggestions.status_code, 200)
+            suggested = json.dumps(suggestions.json)
+            for name in ("Angel Wings", "Bluehold", "Pikeman", "Blue Portal"):
+                self.assertIn(name, suggested)
+            self.assertNotIn("map_search_query.value", [
+                f"{item['id']}.{item['property']}" for item in
+                app.callback_map["map_search_results.children"]["inputs"]])
+
+            def search(query, trigger="map_search_go.n_clicks"):
+                response = client.post("/_dash-update-component", json={
+                    "output": "map_search_results.children",
+                    "outputs": {"id": "map_search_results", "property": "children"},
+                    "inputs": [{"id": "map_search_go", "property": "n_clicks", "value": 1},
+                               {"id": "map_search_query", "property": "n_submit", "value": 0},
+                               {"id": "map_search_close", "property": "n_clicks", "value": 1}],
+                    "state": [{"id": "map_search_query", "property": "value", "value": query},
+                              {"id": "map_player", "property": "data", "value": "Blue"}],
+                    "changedPropIds": [trigger],
+                })
+                self.assertEqual(response.status_code, 200)
+                return response.json["response"]["map_search_results"]["children"]
+
+            result = search("Angel")
+            self.assertIn("Angel Wings", json.dumps(result))
+            self.assertIn("Underground (0, 1)", json.dumps(result))
+            self.assertNotIn("Bluehold", json.dumps(result))
+            search_button = {"pin_id": ["ALL"], "type": "map_search_result"}
+            clicked = json.dumps({"pin_id": "auto:1:0:1:Artifact",
+                                  "type": "map_search_result"}, separators=(",", ":")) + ".n_clicks"
+
+            def select(trigger, level):
+                response = client.post("/_dash-update-component", json={
+                    "output": "..map_selected.data...map_level.value..",
+                    "outputs": [{"id": "map_selected", "property": "data"},
+                                {"id": "map_level", "property": "value"}],
+                    "inputs": [{"id": "map_helper_graph", "property": "clickData", "value": None},
+                               {"id": {"pin_id": ["ALL"], "type": "map_pin_button"},
+                                "property": "n_clicks", "value": []},
+                               {"id": search_button, "property": "n_clicks", "value": [1]},
+                               {"id": {"site": ["ALL"], "type": "map_interest_area"},
+                                "property": "n_clicks", "value": []},
+                               {"id": "map_player", "property": "data", "value": "Blue"},
+                               {"id": "map_action", "property": "data", "value": None},
+                               {"id": "map_show_selected", "property": "n_clicks", "value": 0},
+                               {"id": "map_level_shortcut", "property": "n_clicks", "value": 1}],
+                    "state": [{"id": "map_level", "property": "value", "value": level},
+                              {"id": "map_selected", "property": "data", "value": None},
+                              {"id": "map_stat_hero", "property": "value", "value": None}],
+                    "changedPropIds": [trigger],
+                })
+                self.assertEqual(response.status_code, 200)
+                return response.json["response"]
+
+            selected = select(clicked, 0)
+            self.assertEqual(selected["map_level"]["value"], 1)
+            self.assertEqual(selected["map_selected"]["data"]["title"], "Angel Wings")
+            self.assertTrue(selected["map_selected"]["data"]["focus"])
+            self.assertEqual(select("map_level_shortcut.n_clicks", 1)["map_level"]["value"], 0)
+            self.assertIn("Pikeman", json.dumps(search("Creature")))
+            self.assertIn("Blue Portal", json.dumps(search("portal", "map_search_query.n_submit")))
+            self.assertIn("Bluehold", json.dumps(search("Bluehold")))
+            self.assertIsNone(search("Bluehold", "map_search_close.n_clicks"))
+
     def test_save_tracked_hero_visits_drive_sidebar_counts(self):
         with tempfile.TemporaryDirectory() as directory:
             rows = pd.DataFrame([{
@@ -388,6 +480,7 @@ class StandaloneMapHelperTests(unittest.TestCase):
                           toggle("Aislinn", 3, site=None)["map_stat_message"]["children"])
 
             pattern = {"pin_id": ["ALL"], "type": "map_pin_button"}
+            search_pattern = {"pin_id": ["ALL"], "type": "map_search_result"}
             area_pattern = {"site": ["ALL"], "type": "map_interest_area"}
 
             def select(changed, selected_pin=None, clicks=0, area_click=False):
@@ -397,11 +490,13 @@ class StandaloneMapHelperTests(unittest.TestCase):
                                 {"id": "map_level", "property": "value"}],
                     "inputs": [{"id": "map_helper_graph", "property": "clickData", "value": None},
                                {"id": pattern, "property": "n_clicks", "value": [1]},
+                               {"id": search_pattern, "property": "n_clicks", "value": []},
                                {"id": area_pattern, "property": "n_clicks",
                                 "value": [1] if area_click else []},
                                {"id": "map_player", "property": "data", "value": "Blue"},
                                {"id": "map_action", "property": "data", "value": None},
-                               {"id": "map_show_selected", "property": "n_clicks", "value": clicks}],
+                               {"id": "map_show_selected", "property": "n_clicks", "value": clicks},
+                               {"id": "map_level_shortcut", "property": "n_clicks", "value": 0}],
                     "state": [{"id": "map_level", "property": "value", "value": 0},
                               {"id": "map_selected", "property": "data", "value": selected_pin},
                               {"id": "map_stat_hero", "property": "value", "value": "Aislinn"}],
@@ -420,10 +515,12 @@ class StandaloneMapHelperTests(unittest.TestCase):
                             {"id": "map_level", "property": "value"}],
                 "inputs": [{"id": "map_helper_graph", "property": "clickData", "value": None},
                            {"id": pattern, "property": "n_clicks", "value": [1]},
+                           {"id": search_pattern, "property": "n_clicks", "value": []},
                            {"id": area_pattern, "property": "n_clicks", "value": []},
                            {"id": "map_player", "property": "data", "value": "Blue"},
                            {"id": "map_action", "property": "data", "value": None},
-                           {"id": "map_show_selected", "property": "n_clicks", "value": 0}],
+                           {"id": "map_show_selected", "property": "n_clicks", "value": 0},
+                           {"id": "map_level_shortcut", "property": "n_clicks", "value": 0}],
                 "state": [{"id": "map_level", "property": "value", "value": 0},
                           {"id": "map_selected", "property": "data", "value": from_list},
                           {"id": "map_stat_hero", "property": "value", "value": "Aislinn"}],
@@ -547,7 +644,7 @@ class StandaloneMapHelperTests(unittest.TestCase):
             response = app.server.test_client().get("/_dash-layout")
             self.assertEqual(response.status_code, 200)
             self.assertIn(b"map_helper_graph", response.data)
-            self.assertEqual(len(app.callback_map), 19)
+            self.assertEqual(len(app.callback_map), 21)
             class FakeRenderer:
                 transports = [
                     {"level": 0, "x": 0, "y": 0, "title": "Blue Two-way Portal", "category": "Portal"},

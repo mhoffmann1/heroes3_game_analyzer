@@ -18,6 +18,8 @@ from pathlib import Path
 from PIL import Image
 
 from h3tools.metadata import Savefile
+from h3tools import metadata
+from h3tools.version import hota
 
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,16 @@ SCENERY_CLASSES = (set((0, 40, 124, 125, 139, 141, 142, 144, 145, 146,
 TRANSPORT_CLASSES = {43, 44, 45, 103}
 TOWN_CLASSES = {77, 98}  # Random and specified towns.
 OBELISK_CLASS = 57
+ARTIFACT_CLASSES = {5, 65, 66, 67, 68, 69}
+ARTIFACT_NAMES = {artifact_id: name for name, artifact_id in
+                  {**{name: metadata.IDS[name] for name in metadata.ARTIFACTS
+                      if name in metadata.IDS},
+                   **{name: hota.IDS[name] for name in hota.ARTIFACTS
+                      if name in hota.IDS}}.items()}
+ARTIFACT_NAMES[metadata.IDS["Spell Scroll"]] = "Spell Scroll"
+RANDOM_ARTIFACT_NAMES = {65: "Random Artifact", 66: "Random Treasure Artifact",
+                         67: "Random Minor Artifact", 68: "Random Major Artifact",
+                         69: "Random Relic Artifact"}
 # Fixed-effect visit sites. IDs are H3M object class IDs (not sprite IDs).
 # Variable rewards such as Pandora's Box cannot be inferred from their
 # template alone. Explicit primary-stat Scholars are read separately below.
@@ -469,6 +481,19 @@ def parse_map_dragon_utopias(raw, terrain_start, size, levels):
             for item in _find_template_objects(raw, start, templates, {25}, size, levels)]
 
 
+def parse_map_artifacts(raw, terrain_start, size, levels):
+    """Locate ground artifacts in the matched map's object stream."""
+    templates, start = _map_object_templates(raw, terrain_start, size, levels)
+    result = []
+    for item in _find_template_objects(raw, start, templates, ARTIFACT_CLASSES, size, levels):
+        object_class = item["object_class"]
+        title = (ARTIFACT_NAMES.get(item["subclass"], "Artifact") if object_class == 5
+                 else RANDOM_ARTIFACT_NAMES[object_class])
+        result.append({**item, "title": title, "category": "Artifact",
+                       "notes": "Ground artifact in the latest save; pickup conditions unknown"})
+    return result
+
+
 def parse_map_obelisks(raw, terrain_start, size, levels):
     """Locate Obelisk anchors in the matched original map."""
     templates, start = _map_object_templates(raw, terrain_start, size, levels)
@@ -565,6 +590,32 @@ def active_map_creatures(save_tiles, map_creatures, shift, size, levels):
     return result
 
 
+def active_map_artifacts(save_tiles, map_artifacts, shift, size, levels):
+    """Name original-map artifact anchors still occupied in the latest save."""
+    by_position = {(item["level"], item["x"], item["y"]): item
+                   for item in map_artifacts}
+    result = []
+    for index, tile in enumerate(save_tiles):
+        if len(tile) <= 8 or tile[8] not in ARTIFACT_CLASSES:
+            continue
+        # Artifact object types refer to the current tile. Creature records
+        # use the following tile, so they need a different coordinate offset.
+        position = index + shift
+        if position >= size * size * levels:
+            continue
+        level, offset = divmod(position, size * size)
+        y, x = divmod(offset, size)
+        item = by_position.get((level, x, y))
+        if item is not None:
+            artifact_id = struct.unpack_from("<H", tile, 10)[0] if len(tile) >= 12 else None
+            title = ARTIFACT_NAMES.get(artifact_id) if artifact_id is not None else None
+            fallback = (item["title"] if item.get("object_class", 5) == 5 or artifact_id is None
+                        else f"Artifact (ID {artifact_id})")
+            result.append({**item, "title": title or fallback,
+                           "artifact_id": artifact_id})
+    return result
+
+
 def _install_directory(processed_dir, explicit=None):
     if explicit:
         root = Path(explicit).expanduser().resolve()
@@ -638,6 +689,7 @@ def match_h3m(install_dir, save_tiles, size, levels, town_anchors=None):
                     bonuses = parse_map_bonuses(raw, start, size, levels)
                     utopias = parse_map_dragon_utopias(raw, start, size, levels)
                     obelisks = parse_map_obelisks(raw, start, size, levels)
+                    artifacts = parse_map_artifacts(raw, start, size, levels)
                     creatures = parse_map_creatures(raw, start, size, levels)
                 except (ValueError, IndexError, struct.error) as exc:
                     logger.warning("Could not read H3M scenery in %s: %s", path, exc)
@@ -647,9 +699,10 @@ def match_h3m(install_dir, save_tiles, size, levels, town_anchors=None):
                     bonuses = []
                     utopias = []
                     obelisks = []
+                    artifacts = []
                     creatures = []
                 return (path, raw[start:start + tile_count * 7], scenery, transports,
-                        towns, bonuses, utopias, creatures, shift, obelisks)
+                        towns, bonuses, utopias, creatures, shift, obelisks, artifacts)
         except (OSError, EOFError, ValueError, struct.error):
             continue
     return None
@@ -659,7 +712,7 @@ class TerrainRenderer:
     def __init__(self, terrain, archive, scenery=None, object_archives=None,
                  transports=None, hota_archive=None, bonuses=None, utopias=None,
                  creature_templates=None, creature_tile_shift=0, creatures=None,
-                 towns=None, obelisks=None):
+                 towns=None, obelisks=None, artifacts=None, artifact_templates=None):
         self.terrain = terrain
         self.scenery = scenery or []
         self.transports = transports or []
@@ -667,6 +720,8 @@ class TerrainRenderer:
         self.bonuses = bonuses or []
         self.utopias = utopias or []
         self.obelisks = obelisks or []
+        self.artifacts = artifacts or []
+        self.artifact_templates = artifact_templates or []
         self.creature_templates = creature_templates or []
         self.creature_tile_shift = creature_tile_shift
         self.creatures = creatures or []
@@ -681,6 +736,7 @@ class TerrainRenderer:
         )
         self.object_archives = object_archives or [archive]
         self.object_frames = {}
+        self.artifact_icons = {}
         self._overview_bases = {}
         self._overview_lock = threading.Lock()
         self.frames = [decode_terrain_def(archive.read(name)) for name in TERRAIN_DEFS]
@@ -720,6 +776,27 @@ class TerrainRenderer:
             else:
                 self.object_frames[name] = None
         return self.object_frames[name]
+
+    def artifact_icon_data_url(self, item):
+        """Return the artifact's adventure-map sprite as a small transparent icon."""
+        artifact_id = item.get("artifact_id")
+        preferred = (f"AVA{artifact_id + 1:04d}.DEF"
+                     if isinstance(artifact_id, int) and artifact_id in ARTIFACT_NAMES else None)
+        names = tuple(name for name in (preferred, item.get("name")) if name)
+        if names not in self.artifact_icons:
+            frame = next((frame for name in names
+                          if (frame := self._object_frame(name)) is not None), None)
+            if frame is None:
+                self.artifact_icons[names] = None
+            else:
+                icon = frame.crop((max(0, frame.width - TILE_SIZE),
+                                   max(0, frame.height - TILE_SIZE),
+                                   frame.width, frame.height))
+                output = io.BytesIO()
+                icon.save(output, format="PNG")
+                self.artifact_icons[names] = ("data:image/png;base64," +
+                                              base64.b64encode(output.getvalue()).decode("ascii"))
+        return self.artifact_icons[names]
 
     def _overview_base(self, level, size, tile_size):
         """Build a compact map image kept only in server memory."""
@@ -868,9 +945,10 @@ def load_terrain_renderer(processed_dir, size, levels, install_dir=None):
         if match is None:
             return None, "No exact generated .h3m map matched the latest save."
         (map_path, terrain, scenery, transports, towns, bonuses, utopias,
-         creature_templates, shift, obelisks) = match
+         creature_templates, shift, obelisks, artifact_templates) = match
         obelisks = identify_obelisk_indices(obelisks, save_tiles, size, shift)
         creatures = active_map_creatures(save_tiles, creature_templates, shift, size, levels)
+        artifacts = active_map_artifacts(save_tiles, artifact_templates, shift, size, levels)
         archive = LodArchive(root / "Data" / "H3sprite.lod")
         object_archives = [archive]
         hota_archive = None
@@ -888,7 +966,8 @@ def load_terrain_renderer(processed_dir, size, levels, install_dir=None):
                     logger.debug("Skipping unsupported sprite archive %s", path)
         return TerrainRenderer(terrain, archive, scenery, object_archives,
                                transports, hota_archive, bonuses, utopias,
-                               creature_templates, shift, creatures, towns, obelisks), str(map_path)
+                               creature_templates, shift, creatures, towns, obelisks,
+                               artifacts, artifact_templates), str(map_path)
     except (OSError, ValueError, KeyError, IndexError, struct.error) as exc:
         logger.warning("Terrain graphics unavailable: %s", exc)
         return None, str(exc)

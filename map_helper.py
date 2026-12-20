@@ -327,6 +327,8 @@ def _visible_map_object_pins(objects, mask, player):
              "player": player, "level": item["level"], "x": item["x"], "y": item["y"],
              "title": item["title"], "category": canonical_category(item["category"]),
              "notes": item.get("notes", "Automatic marker"), "automatic": True,
+             **({"artifact_id": item.get("artifact_id"), "sprite_name": item.get("name")}
+                if item.get("category") == "Artifact" else {}),
              **({"creature_level": item["creature_level"]} if "creature_level" in item else
                 {"creature_level": int(creature_level_key(item)[-1])}
                 if item.get("category") in CREATURE_LEVEL_KEYS else {})}
@@ -341,6 +343,11 @@ def visible_transport_pins(transports, mask, player):
 def visible_bonus_pins(bonuses, mask, player):
     """Expose bonus sites only after this player has explored their tile."""
     return _visible_map_object_pins(bonuses, mask, player)
+
+
+def visible_artifact_pins(artifacts, mask, player):
+    """Expose ground artifacts only on tiles explored by this player."""
+    return _visible_map_object_pins(artifacts, mask, player)
 
 
 def visible_obelisk_pins(obelisks, mask, player, obelisk_data=None):
@@ -431,6 +438,34 @@ def visible_town_pins(towns, player):
              "title": town["name"], "category": "Town", "notes": "Automatic marker",
              "automatic": True}
             for town in towns]
+
+
+def search_pins(pins, query):
+    """Find visible tracked objects by name, category, or notes."""
+    needle = (query or "").strip().casefold()
+    if not needle:
+        return []
+
+    def rank(pin):
+        title = str(pin.get("title") or "").casefold()
+        category = str(pin.get("category") or "").casefold()
+        notes = str(pin.get("notes") or "").casefold()
+        if title == needle:
+            priority = 0
+        elif title.startswith(needle):
+            priority = 1
+        elif needle in title:
+            priority = 2
+        elif needle in category:
+            priority = 3
+        elif needle in notes:
+            priority = 4
+        else:
+            return None
+        return (priority, title, pin["level"], pin["y"], pin["x"])
+
+    matches = [(key, pin) for pin in pins if (key := rank(pin)) is not None]
+    return [pin for _key, pin in sorted(matches, key=lambda match: match[0])]
 
 
 def read_pins(path):
@@ -664,7 +699,7 @@ def grouped_pin_list(pins, hidden_categories=None, visited_stats=None, hero=None
 
 def map_figure(mask, day, player, level, pins, selected=None, background=None, towns=None,
                hidden_categories=None, visited_stats=None, hide_visited_stats=False,
-               stat_areas=None, hero_position=None):
+               stat_areas=None, hero_position=None, artifact_icon_provider=None):
     fig = go.Figure()
     if mask is None:
         fig.update_layout(title="No valid exploration data for this player")
@@ -727,12 +762,25 @@ def map_figure(mask, day, player, level, pins, selected=None, background=None, t
                         and stat_site_key(p) in visited_stats)
                and is_explored(mask, level, p.get("x", -1), p.get("y", -1))]
     if visible:
+        artifact_icons = set()
+        for pin in visible:
+            if pin.get("category") != "Artifact" or artifact_icon_provider is None:
+                continue
+            icon = artifact_icon_provider(pin)
+            if icon:
+                fig.add_layout_image(dict(source=icon, xref="x", yref="y",
+                                          x=pin["x"] - 0.38, y=pin["y"] - 0.38,
+                                          sizex=0.76, sizey=0.76,
+                                          xanchor="left", yanchor="top", layer="below"))
+                artifact_icons.add(pin["id"])
         fig.add_trace(go.Scatter(
             x=[p["x"] for p in visible], y=[p["y"] for p in visible], mode="markers",
             customdata=[p.get("id") for p in visible],
-            marker={"size": 17, "color": [CATEGORY_COLORS.get(p.get("category"), CATEGORY_COLORS["Other"])
+            marker={"size": [26 if p.get("id") in artifact_icons else 17 for p in visible],
+                    "color": [CATEGORY_COLORS.get(p.get("category"), CATEGORY_COLORS["Other"])
                                            for p in visible],
-                    "symbol": ["circle-open" if p.get("automatic")
+                    "symbol": ["diamond-open" if p.get("id") in artifact_icons else
+                               "circle-open" if p.get("automatic")
                                and ((p.get("category") in HERO_VISIT_CATEGORIES
                                      and stat_site_key(p) in visited_stats)
                                     or (p.get("category") == "Obelisk"
@@ -828,7 +876,8 @@ def register_map_helper(app, df_players, game_info, input_dir, graphics_provider
                         default_player=None, data_provider=None, refresh_interval_ms=None,
                         lock_player=False, transport_provider=None, bonus_provider=None,
                         utopia_provider=None, creature_provider=None, obelisk_provider=None,
-                        hero_visit_provider=None):
+                        hero_visit_provider=None, artifact_provider=None,
+                        artifact_icon_provider=None):
     size = int(game_info.get("map_size") or 0)
     levels = int(game_info.get("levels") or 1)
     path = Path(input_dir) / "map_pins.json"
@@ -907,6 +956,7 @@ def register_map_helper(app, df_players, game_info, input_dir, graphics_provider
                  is_explored(mask, p.get("level", -1), p.get("x", -1), p.get("y", -1))]
         transports = transport_provider() if transport_provider else []
         bonuses = bonus_provider() if bonus_provider else []
+        artifacts = artifact_provider() if artifact_provider else []
         utopias = utopia_provider() if utopia_provider else []
         obelisks = obelisk_provider() if obelisk_provider else []
         rows, _ = current_data()
@@ -924,14 +974,15 @@ def register_map_helper(app, df_players, game_info, input_dir, graphics_provider
             towns = visible_towns(rows, player, size, levels)
         return (saved + visible_transport_pins(transports, mask, player) +
                 visible_bonus_pins(bonuses, mask, player) +
+                visible_artifact_pins(artifacts, mask, player) +
                 visible_utopia_pins(utopias, mask, player) +
                 visible_obelisk_pins(obelisks, mask, player, obelisk_data) +
                 creature_pins + visible_town_pins(towns, player))
 
     layout = html.Div([
-        html.H2("Map Helper"),
-        html.P("Latest processed turn. Click an explored tile to add a pin. "
-               "Select a stat site to see the chosen hero's visit status. Drag to pan; scroll to zoom."),
+        html.Div("Latest processed turn · Click an explored tile to add a pin · "
+                 "Drag to pan and scroll to zoom",
+                 style={"fontSize": "13px", "marginBottom": "8px", "opacity": 0.8}),
         dcc.Interval(id="map_poll", interval=refresh_interval_ms or 5000,
                      disabled=refresh_interval_ms is None),
         dcc.Store(id="map_data_revision", data=0),
@@ -942,6 +993,7 @@ def register_map_helper(app, df_players, game_info, input_dir, graphics_provider
         dcc.Store(id="map_favourites_revision", data=0),
         dcc.Store(id="map_stat_interest_enabled", data=False, storage_type="session"),
         dcc.Store(id="map_action"),
+        html.Button(id="map_level_shortcut", n_clicks=0, style={"display": "none"}),
         dcc.Store(id="map_player", data=selected_player) if lock_player else None,
         html.Div([
             html.Div([
@@ -952,7 +1004,7 @@ def register_map_helper(app, df_players, game_info, input_dir, graphics_provider
                                   id="map_player", options=players, value=selected_player,
                                   clearable=False)],
                              style={"minWidth": "150px", "flex": "1"}),
-                    html.Div([html.Label("Level"), dcc.Dropdown(
+                    html.Div([html.Label("Level (U to switch)"), dcc.Dropdown(
                         id="map_level", options=[{"label": "Surface" if i == 0 else "Underground", "value": i}
                                                  for i in range(levels)], value=0, clearable=False)],
                         style={"minWidth": "150px", "flex": "1"}),
@@ -969,14 +1021,8 @@ def register_map_helper(app, df_players, game_info, input_dir, graphics_provider
                                   style={"marginTop": "7px"}),
                     html.Div("Standard site visits come from the latest save for each hero. "
                              "Colosseum of the Magi and Scholars remain manual.",
-                             style={"fontSize": "12px", "opacity": 0.8}),
-                ], style={"maxWidth": "430px", "marginTop": "10px"}),
-                html.Div(id="map_stat_overview", style={"marginTop": "12px"}),
-                html.Div([
-                    html.Button("Stat area of interest: Off", id="map_stat_interest_toggle",
-                                n_clicks=0),
-                    html.Div(id="map_stat_interest_summary", style={"marginTop": "8px"}),
-                ], style={"marginTop": "12px"}),
+                             style={"fontSize": "11px", "opacity": 0.8}),
+                ], style={"maxWidth": "350px", "marginTop": "6px", "fontSize": "13px"}),
                 html.Div([
                     html.Div(id="map_selected_caption", style={"fontWeight": "bold"}),
                     html.Button("Show selected on map", id="map_show_selected", n_clicks=0,
@@ -985,8 +1031,27 @@ def register_map_helper(app, df_players, game_info, input_dir, graphics_provider
                           "flexWrap": "wrap", "margin": "12px 0 6px"}),
                 dcc.Graph(id="map_helper_graph", config={"scrollZoom": True, "displayModeBar": True},
                           style={"height": "min(82vh, 1000px)", "minHeight": "520px"}),
+                html.Div(id="map_stat_overview", style={"marginTop": "10px", "maxWidth": "760px",
+                                                         "fontSize": "13px"}),
+                html.Div([
+                    html.Button("Stat area of interest: Off", id="map_stat_interest_toggle",
+                                n_clicks=0),
+                    html.Div(id="map_stat_interest_summary", style={"marginTop": "8px"}),
+                ], style={"marginTop": "10px"}),
             ], style={"flex": "1 1 720px", "minWidth": "360px"}),
             html.Div([
+                html.Label("Search tracked objects", htmlFor="map_search_query"),
+                html.Div([
+                    dcc.Input(id="map_search_query", type="search", list="map_search_suggestions",
+                              placeholder="Town, artifact, unit, portal…", debounce=False,
+                              style={"flex": "1 1 180px", "minWidth": "0", "padding": "7px"}),
+                    html.Datalist(id="map_search_suggestions"),
+                    html.Button("Search", id="map_search_go", n_clicks=0),
+                    html.Button("Close results", id="map_search_close", n_clicks=0),
+                ], style={"display": "flex", "gap": "6px", "flexWrap": "wrap", "marginTop": "5px"}),
+                html.Div(id="map_search_results", role="status",
+                         style={"maxHeight": "40vh", "overflowY": "auto", "marginTop": "8px"}),
+                html.Hr(),
                 html.H3("Pins"),
                 html.Div(id="map_stat_visit_counts", style={"marginBottom": "12px"}),
                 html.Div(id="map_favourites_total", style={"fontWeight": "bold",
@@ -1045,6 +1110,51 @@ def register_map_helper(app, df_players, game_info, input_dir, graphics_provider
         names = hero_names(current_data()[0], active_player(player))
         return names, selected_hero if selected_hero in names else names[0] if names else None
 
+    @app.callback(Output("map_search_suggestions", "children"),
+                  Input("map_player", player_property), Input("map_data_revision", "data"),
+                  Input("map_revision", "data"), Input("map_favourites_revision", "data"))
+    def update_search_suggestions(player, _data_revision, _pin_revision, _favourites_revision):
+        player = active_player(player)
+        if not player:
+            return []
+        rows, _ = current_data()
+        mask = latest_fog(rows, player, size, levels)[1]
+        pins = current_pins(player, mask)
+        suggestions = sorted({str(pin["title"]) for pin in pins if pin.get("title")}
+                             | {str(pin["category"]) for pin in pins if pin.get("category")},
+                             key=str.casefold)
+        return [html.Option(value=name) for name in suggestions]
+
+    @app.callback(Output("map_search_results", "children"),
+                  Input("map_search_go", "n_clicks"), Input("map_search_query", "n_submit"),
+                  Input("map_search_close", "n_clicks"),
+                  State("map_search_query", "value"), State("map_player", player_property),
+                  prevent_initial_call=True)
+    def run_search(_clicks, _submits, _close_clicks, query, player):
+        if ctx.triggered_id == "map_search_close":
+            return None
+        player = active_player(player)
+        query = (query or "").strip()
+        if not query:
+            return html.Div("Enter a name or category to search.")
+        rows, _ = current_data()
+        mask = latest_fog(rows, player, size, levels)[1]
+        matches = search_pins(current_pins(player, mask), query)
+        if not matches:
+            return html.Div(f"No tracked objects found for ‘{query}’.")
+        result_buttons = []
+        for pin in matches:
+            level_name = "Surface" if pin["level"] == 0 else "Underground"
+            result_buttons.append(html.Button(
+                f"{pin['title']} · {pin['category']} · {level_name} ({pin['x']}, {pin['y']})",
+                id={"type": "map_search_result", "pin_id": pin["id"]}, n_clicks=0,
+                style={"display": "block", "width": "100%", "textAlign": "left",
+                       "marginBottom": "4px", "padding": "6px", "cursor": "pointer"}))
+        return html.Div([
+            html.Strong(f"{len(matches)} result{'s' if len(matches) != 1 else ''} for ‘{query}’"),
+            html.Div(result_buttons, style={"marginTop": "6px"}),
+        ])
+
     @app.callback(Output("map_stat_overview", "children"),
                   Input("map_player", player_property), Input("map_stat_hero", "value"),
                   Input("map_stat_revision", "data"), Input("map_data_revision", "data"))
@@ -1067,8 +1177,8 @@ def register_map_helper(app, df_players, game_info, input_dir, graphics_provider
         cards = [html.Div([
             html.Div(stat, style={"fontWeight": "bold"}),
             html.Div(f"{current[stat]} → {potential[stat]}" if current[stat] is not None
-                     else "Unavailable", style={"fontSize": "20px"}),
-        ], style={"flex": "1 1 130px", "padding": "8px 12px", "background": "#f5f0e3",
+                     else "Unavailable", style={"fontSize": "15px"}),
+        ], style={"flex": "1 1 105px", "padding": "5px 8px", "background": "#f5f0e3",
                   "borderRadius": "6px"}) for stat in PRIMARY_STATS]
         progress = []
         for title, counts in by_type.items():
@@ -1087,14 +1197,14 @@ def register_map_helper(app, df_players, game_info, input_dir, graphics_provider
                                                  "aria-label": f"{title} visited"},
                          style={"height": "8px", "background": "#e5e5e5",
                                 "borderRadius": "4px", "marginTop": "4px"}),
-            ], style={"minWidth": "220px", "flex": "1 1 220px"}))
+            ], style={"minWidth": "180px", "flex": "1 1 180px", "fontSize": "12px"}))
         return html.Div([
             html.H4(f"{hero_name}: primary stats", style={"margin": "0 0 6px"}),
             html.Div("Current → possible max from discovered, unvisited sites",
                      style={"fontSize": "12px", "marginBottom": "8px"}),
-            html.Div(cards, style={"display": "flex", "gap": "8px", "flexWrap": "wrap"}),
-            html.H4("Visited sites by type", style={"margin": "12px 0 6px"}),
-            html.Div(progress, style={"display": "flex", "gap": "10px 16px", "flexWrap": "wrap"})
+            html.Div(cards, style={"display": "flex", "gap": "6px", "flexWrap": "wrap"}),
+            html.H4("Visited sites by type", style={"margin": "8px 0 4px"}),
+            html.Div(progress, style={"display": "flex", "gap": "6px 12px", "flexWrap": "wrap"})
             if progress else html.Div("No discovered stat or level sites yet."),
             html.Div("Choice-site ceilings are separate estimates; level requirements and fees "
                      "are not checked. Manually tracked sites without a mark are treated as available.",
@@ -1196,17 +1306,30 @@ def register_map_helper(app, df_players, game_info, input_dir, graphics_provider
     @app.callback(Output("map_selected", "data"), Output("map_level", "value"),
                   Input("map_helper_graph", "clickData"),
                   Input({"type": "map_pin_button", "pin_id": ALL}, "n_clicks"),
+                  Input({"type": "map_search_result", "pin_id": ALL}, "n_clicks"),
                   Input({"type": "map_interest_area", "site": ALL}, "n_clicks"),
                   Input("map_player", player_property), Input("map_action", "data"),
                   Input("map_show_selected", "n_clicks"),
+                  Input("map_level_shortcut", "n_clicks"),
                   State("map_level", "value"), State("map_selected", "data"),
                   State("map_stat_hero", "value"))
-    def select_pin(click, _pin_clicks, _area_clicks, player, action, show_clicks,
-                   level, selected, hero_name):
+    def select_pin(click, _pin_clicks, _search_clicks, _area_clicks, player, action,
+                   show_clicks, _shortcut_clicks, level, selected, hero_name):
         player = active_player(player)
         trigger = ctx.triggered_id
         if trigger == "map_player":
             return None, no_update
+        if trigger == "map_level_shortcut":
+            return no_update, (level + 1) % levels if levels > 1 and level is not None else no_update
+        if isinstance(trigger, dict) and trigger.get("type") == "map_search_result":
+            rows, _ = current_data()
+            mask = latest_fog(rows, player, size, levels)[1]
+            pin = next((item for item in current_pins(player, mask)
+                        if item["id"] == trigger.get("pin_id")), None)
+            if pin:
+                return {**pin, "focus": True, "focus_bounds": None,
+                        "focus_request": (selected or {}).get("focus_request", 0) + 1}, pin["level"]
+            return no_update, no_update
         if trigger == "map_show_selected":
             if selected and selected.get("player") == player:
                 mask = latest_fog(current_data()[0], player, size, levels)[1]
@@ -1557,13 +1680,14 @@ def register_map_helper(app, df_players, game_info, input_dir, graphics_provider
         towns = visible_towns(rows, player, size, levels)
         pins = current_pins(player, mask, towns)
         if (selected and selected.get("automatic")
-                and selected.get("category") in ("Creature", "Favourites")
+               and selected.get("category") in ("Creature", "Favourites", "Artifact")
                 and not any(pin["id"] == selected.get("id") for pin in pins)):
             selected = None
         visited = hero_visits(player, hero)
         position, areas = interest_data(rows, player, hero, mask) if interest_enabled else (None, [])
         return map_figure(mask, day, player, level, pins,
                           selected, background, towns, hidden_categories, visited,
-                          bool(hero and "hide" in (hide_visited_stats or [])), areas, position)
+                          bool(hero and "hide" in (hide_visited_stats or [])), areas, position,
+                          artifact_icon_provider)
 
     return layout

@@ -50,14 +50,22 @@ venv_heroes/bin/python map_helper_app.py "processed_games/YOUR_GAME" \
 
 The map editor is not required. If graphics are unavailable, the app shows an
 exploration grid. `--no-graphics` forces that grid; it also disables pins read
-from the original map, such as portals, bonus sites, Dragon Utopias, and creatures. Town
+from the original map, such as portals, bonus sites, artifacts, Dragon Utopias, and creatures. Town
 pins still come from the processed saves. Run
 `venv_heroes/bin/python map_helper_app.py --help` for all startup options.
 
 ## Use the map and pins
 
-- Choose **Surface** or **Underground** in the Level menu. Drag the map to pan
-  and use the mouse wheel to zoom. Covered tiles remain hidden.
+- Choose **Surface** or **Underground** in the Level menu, or press **U** to
+  switch between them. The shortcut is ignored while typing in an input. Drag
+  the map to pan and use the mouse wheel to zoom. Covered tiles remain hidden.
+- Use **Search tracked objects** in the right sidebar to find discovered towns,
+  artifacts, creature stacks, portals, bonus sites, and manual pins. The input
+  suggests names and categories as you type. Press Enter or click **Search**
+  for a list with map levels and coordinates. Click a result to switch to its
+  level and center the map on it. Results remain open while you select locations
+  or edit the search text; a new search replaces them, and **Close results**
+  clears them. Search uses the chosen player's currently explored objects.
 - The **Pins** list is on the right. Every category starts collapsed. Open a
   category to see its pins and count. A row reads, for example,
   `Dragon Utopia - Underground (114/100)`. Click a row to select its pin and
@@ -86,7 +94,7 @@ pins still come from the processed saves. Run
   **Hide objects already visited by this hero** hides their pins on the map
   while leaving them in the list. Changing heroes shows that hero's own visits.
   Manual pins cannot be marked visited.
-- The selected hero's **Primary stats** panel shows current values from the
+- Below the map, the selected hero's compact **Primary stats** panel shows current values from the
   latest processed save and a possible maximum from discovered automatic stat
   sites still unvisited for that hero. **Visited sites by type** shows
   visited/known counts and percentage bars for stat sites and Trees of Knowledge.
@@ -99,7 +107,7 @@ pins still come from the processed saves. Run
 - Select a hero and click **Stat area of interest: Off** to turn on ranked stat
   areas. The map draws rectangles around nearby groups of discovered stat sites
   that are still unvisited for that hero; green is priority #1, blue marks later priorities,
-  and a white star marks the hero's latest saved position. The list above the
+  and a white star marks the hero's latest saved position. The list below the
   map shows each area's nearest site, site count, possible combined gain for
   Attack, Defense, Power, and Knowledge separately, priority value, and
   estimated distance. The map label shows the same gains as A/D/P/K. At choice
@@ -148,6 +156,7 @@ chosen player:
 | Level increase | Tree of Knowledge sites that grant one hero level, sometimes for gold or gems |
 | Morale and Luck | Visit sites that affect morale, luck, or both; each pin's notes identify its effect |
 | Mana replenishment | Magic Wells, Magic Springs, HotA Vials of Mana, and Altars of Mana from the matched map |
+| Artifact | Ground artifacts still present in the latest save; each pin uses the artifact ID in that save for its name |
 | Dragon Utopia | Dragon Utopia locations in the matched map |
 | Obelisk | Discovered Obelisks from the matched map; each pin shows whether the chosen player has visited it in the latest processed save |
 | Creature | Neutral creature stacks still present in the latest processed save; nested level 1–7 groups contain base and upgraded creatures of the same level |
@@ -161,6 +170,11 @@ processed saves. Fog still covers every
 unexplored tile, including any hidden part of a sprite. Hiding a pin leaves its
 terrain object visible. These sprites come from the original map, so a
 one-time Scholar may still appear after it has been collected.
+Artifact pins disappear after pickup once a new save is processed. The map uses
+the corresponding adventure-map sprite as the pin icon when it is available in
+the installation's data archives. If an artifact ID or sprite is unavailable,
+the pin shows the map name or ID and uses a standard marker. Pickup conditions
+are not checked.
 Vial of Mana pins may likewise remain after the vial has been collected;
 Altar of Mana requires sacrificing creatures to receive spell points.
 
