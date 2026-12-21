@@ -10,11 +10,11 @@ import numpy as np
 from PIL import Image
 
 from game_graphics import (LodArchive, TerrainRenderer, _candidate_start,
-                           active_map_creatures,
+                           active_map_artifacts, active_map_creatures,
                            creature_level,
                            decode_hota_terrain_tile, decode_object_def,
                            decode_terrain_def, identify_obelisk_indices,
-                           parse_map_bonuses, parse_map_creatures, parse_map_obelisks,
+                           parse_map_artifacts, parse_map_bonuses, parse_map_creatures, parse_map_obelisks,
                            parse_map_dragon_utopias,
                            parse_map_scenery,
                            parse_map_transports, parse_map_towns)
@@ -63,7 +63,7 @@ def simple_object_def():
 class FakeArchive:
     entries = {"TREE.DEF": True, "PORTAL.DEF": True, "CAVE.DEF": True,
                "UTOPIA.DEF": True, "ARENA.DEF": True, "LUCK.DEF": True,
-               "TOWN.DEF": True, "WELL.DEF": True}
+               "TOWN.DEF": True, "WELL.DEF": True, "AVA0073.DEF": True}
 
     def read(self, name):
         if name in self.entries:
@@ -72,6 +72,54 @@ class FakeArchive:
 
 
 class GameGraphicsTests(unittest.TestCase):
+    def test_artifact_objects_include_fixed_and_random_artifacts(self):
+        def template(name, object_class, subclass):
+            return (struct.pack("<I", len(name)) + name + bytes(16) +
+                    struct.pack("<II", object_class, subclass) + bytes(18))
+
+        raw = (bytes(3 * 3 * 7) + struct.pack("<I", 3) +
+               template(b"TREE.DEF", 199, 0) +
+               template(b"ARTIFACT.DEF", 5, 0x48) +
+               template(b"RANDOM.DEF", 69, 0) +
+               struct.pack("<I", 3) +
+               bytes((0, 0, 0)) + struct.pack("<I", 0) + bytes(5) + bytes(8) +
+               bytes((1, 0, 0)) + struct.pack("<I", 1) + bytes(5) +
+               bytes((2, 1, 0)) + struct.pack("<I", 2) + bytes(5))
+        artifacts = parse_map_artifacts(raw, 0, 3, 1)
+        self.assertEqual([(item["x"], item["y"], item["title"], item["category"])
+                          for item in artifacts],
+                         [(1, 0, "Angel Wings", "Artifact"),
+                          (2, 1, "Random Relic Artifact", "Artifact")])
+
+    def test_artifact_pins_disappear_after_pickup_in_latest_save(self):
+        artifacts = [{"level": 0, "x": 0, "y": 0, "title": "Angel Wings"},
+                     {"level": 0, "x": 1, "y": 0, "title": "Random Relic Artifact"}]
+        empty = bytes(22)
+        fixed = bytes(8) + bytes((5, 0, 0x48, 0)) + bytes(10)
+        random = bytes(8) + bytes((69, 0, 0x69, 0)) + bytes(10)
+        # Artifact object types describe their own tile, unlike creatures.
+        initial = [fixed, random, empty] + [empty] * 6
+        collected = [empty, random, empty] + [empty] * 6
+        active = active_map_artifacts(initial, artifacts, 0, 3, 1)
+        self.assertEqual([item["title"] for item in active],
+                         ["Angel Wings", "Pendant of Free Will"])
+        self.assertEqual([item["artifact_id"] for item in active], [0x48, 0x69])
+        self.assertEqual([item["title"] for item in
+                          active_map_artifacts(collected, artifacts, 0, 3, 1)],
+                         ["Pendant of Free Will"])
+        self.assertEqual(active_map_artifacts([empty] * 9, artifacts, 0, 3, 1), [])
+        self.assertEqual([item["title"] for item in active_map_artifacts(
+            [random, empty] + [empty] * 7, artifacts, 1, 3, 1)],
+            ["Pendant of Free Will"])
+
+    def test_artifact_icon_uses_its_adventure_map_sprite(self):
+        renderer = TerrainRenderer(bytes(4 * 7), FakeArchive())
+        icon = renderer.artifact_icon_data_url({"artifact_id": 0x48,
+                                               "name": "RANDOM.DEF"})
+        image = Image.open(io.BytesIO(base64.b64decode(icon.split(",", 1)[1])))
+        self.assertEqual(image.size, (32, 32))
+        self.assertEqual(image.getpixel((16, 16)), (200, 30, 20, 255))
+
     def test_reads_hota_archive_tiles_and_lzma_object_sprites(self):
         key = 0x18525487
         palette = bytearray(768)

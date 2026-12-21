@@ -12,7 +12,7 @@ from map_helper import (CATEGORIES, CATEGORY_COLORS, active_creature_favourites,
                         normalized_hidden_categories, optional_favourite_number,
                         read_creature_favourites, read_pins, save_pin,
                         visible_town_pins, visible_towns,
-                        visible_bonus_pins, visible_obelisk_pins,
+                        visible_artifact_pins, visible_bonus_pins, visible_obelisk_pins,
                         visible_transport_pins, visible_utopia_pins,
                         visible_creature_pins, read_stat_visits, stat_site_key,
                         stat_site_progress, selected_stat_pin, visited_stat_sites,
@@ -20,6 +20,35 @@ from map_helper import (CATEGORIES, CATEGORY_COLORS, active_creature_favourites,
 
 
 class MapHelperTests(unittest.TestCase):
+    def test_artifact_pins_follow_each_players_exploration(self):
+        artifacts = [{"level": 0, "x": 0, "y": 0, "title": "Angel Wings",
+                      "category": "Artifact"},
+                     {"level": 0, "x": 1, "y": 0, "title": "Random Relic Artifact",
+                      "category": "Artifact"}]
+        red = visible_artifact_pins(artifacts, np.array([[[True, False]]]), "Red")
+        blue = visible_artifact_pins(artifacts, np.array([[[False, True]]]), "Blue")
+        self.assertEqual([pin["title"] for pin in red], ["Angel Wings"])
+        self.assertEqual([pin["title"] for pin in blue], ["Random Relic Artifact"])
+        self.assertTrue(all(pin["automatic"] for pin in red + blue))
+
+    def test_artifact_icon_is_shown_only_for_visible_pin(self):
+        mask = np.array([[[True, False]]])
+        items = [{"level": 0, "x": 0, "y": 0, "title": "Angel Wings",
+                  "category": "Artifact", "artifact_id": 0x48, "name": "AVA0073.DEF"},
+                 {"level": 0, "x": 1, "y": 0, "title": "Pendant of Free Will",
+                  "category": "Artifact", "artifact_id": 0x69, "name": "AVA0106.DEF"}]
+        pins = visible_artifact_pins(items, mask, "Blue")
+        icon = "data:image/png;base64,AAAA"
+        figure = map_figure(mask, 1, "Blue", 0, pins,
+                            artifact_icon_provider=lambda pin: icon)
+        self.assertEqual(len(figure.layout.images), 1)
+        self.assertEqual(figure.layout.images[0].source, icon)
+        self.assertEqual(figure.data[1].marker.symbol[0], "diamond-open")
+        hidden = map_figure(mask, 1, "Blue", 0, pins,
+                            hidden_categories=["Artifact"],
+                            artifact_icon_provider=lambda pin: icon)
+        self.assertEqual(len(hidden.layout.images), 0)
+
     def test_discovered_obelisks_show_current_players_visit_status(self):
         mask = np.array([[[True, True, False]]])
         obelisks = [{"level": 0, "x": x, "y": 0, "obelisk_index": x}

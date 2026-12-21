@@ -12,7 +12,7 @@ import pandas as pd
 from dash import html
 
 from map_helper import register_map_helper
-from game_graphics import active_map_creatures, load_terrain_renderer
+from game_graphics import active_map_artifacts, active_map_creatures, load_terrain_renderer
 from h3tools.metadata import Savefile
 from hero_visits import visited_object_sites
 
@@ -122,8 +122,9 @@ def create_app(directory, *, player, game_dir=None, graphics=True):
 
     image_cache = {}
     cache_lock = threading.Lock()
-    creature_cache = {"signature": None, "items": getattr(renderer, "creatures", [])}
-    creature_lock = threading.Lock()
+    object_cache = {"signature": None, "creatures": getattr(renderer, "creatures", []),
+                    "artifacts": getattr(renderer, "artifacts", [])}
+    object_lock = threading.Lock()
     visit_cache = {"signature": None, "players": None}
     visit_lock = threading.Lock()
 
@@ -155,28 +156,40 @@ def create_app(directory, *, player, game_dir=None, graphics=True):
                 return None
             return visit_cache["players"]
 
-    def creature_provider():
-        if renderer is None or not hasattr(renderer, "creature_templates"):
-            return []
-        with creature_lock:
+    def refresh_map_objects():
+        if renderer is None or not (directory / ".incremental_state.json").is_file():
+            return
+        with object_lock:
             try:
                 state = json.loads((directory / ".incremental_state.json").read_text(encoding="utf-8"))
                 save_path = Path(state["source_directory"]) / state["saves"][-1]["filename"]
                 stat = save_path.stat()
                 signature = (str(save_path), stat.st_mtime_ns, stat.st_size)
-                if signature != creature_cache["signature"]:
+                if signature != object_cache["signature"]:
                     save = Savefile(str(save_path), parse_heroes=False)
                     if (int(save.mapdata["size"]) != int(game_info["map_size"])
                             or int(save.mapdata["levels"]) != int(game_info.get("levels") or 1)):
-                        raise ValueError("Creature save map dimensions do not match")
+                        raise ValueError("Map object save dimensions do not match")
                     tiles = [tile for _offset, tile, _length in save.maptiles]
-                    creature_cache["items"] = active_map_creatures(
-                        tiles, renderer.creature_templates, renderer.creature_tile_shift,
-                        int(game_info["map_size"]), int(game_info.get("levels") or 1))
-                    creature_cache["signature"] = signature
+                    size = int(game_info["map_size"])
+                    levels = int(game_info.get("levels") or 1)
+                    shift = getattr(renderer, "creature_tile_shift", 0)
+                    creatures = active_map_creatures(
+                        tiles, getattr(renderer, "creature_templates", []), shift, size, levels)
+                    artifacts = active_map_artifacts(
+                        tiles, getattr(renderer, "artifact_templates", []), shift, size, levels)
+                    object_cache.update(signature=signature, creatures=creatures,
+                                        artifacts=artifacts)
             except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
-                logger.warning("Creature markers refresh deferred: %s", exc)
-            return creature_cache["items"]
+                logger.warning("Map object markers refresh deferred: %s", exc)
+
+    def creature_provider():
+        refresh_map_objects()
+        return object_cache["creatures"]
+
+    def artifact_provider():
+        refresh_map_objects()
+        return object_cache["artifacts"]
 
     def graphics_provider(mask, level, player):
         if renderer is None:
@@ -195,11 +208,16 @@ def create_app(directory, *, player, game_dir=None, graphics=True):
             html.H1("Heroes III Map Helper", style={"marginBottom": "4px"}),
             html.Div(directory.name, style={"opacity": 0.8}),
             html.Div(graphics_info, style={"opacity": 0.8, "fontSize": "14px", "marginTop": "5px"}),
-        ], style={"padding": "18px 24px", "background": "#342b21", "color": "#f6e9c9"}),
+        ], style={"padding": "8px 18px", "background": "#342b21", "color": "#f6e9c9"}),
         html.Main(register_map_helper(app, players, game_info, directory,
                                       graphics_provider=graphics_provider,
                                       transport_provider=(lambda: renderer.transports) if renderer else None,
                                       bonus_provider=(lambda: renderer.bonuses) if renderer else None,
+                                      artifact_provider=artifact_provider if renderer else None,
+                                      artifact_icon_provider=(lambda pin: renderer.artifact_icon_data_url(
+                                          {"artifact_id": pin.get("artifact_id"),
+                                           "name": pin.get("sprite_name")}))
+                                      if renderer and hasattr(renderer, "artifact_icon_data_url") else None,
                                       utopia_provider=(lambda: renderer.utopias) if renderer else None,
                                       obelisk_provider=(lambda: getattr(renderer, "obelisks", [])) if renderer else None,
                                       creature_provider=creature_provider if renderer else None,
@@ -207,7 +225,7 @@ def create_app(directory, *, player, game_dir=None, graphics=True):
                                       default_player=player, data_provider=data.get,
                                       refresh_interval_ms=5000, lock_player=True),
                   style={"width": "100%", "boxSizing": "border-box", "margin": "0 auto",
-                         "padding": "18px 24px"}),
+                         "padding": "8px 18px"}),
     ], style={"minHeight": "100vh", "background": "#e9e0cd", "color": "#30271d"})
     return app
 
